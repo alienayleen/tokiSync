@@ -23,25 +23,35 @@ let workerIpcCleanup = null;
  */
 export function detectCaptchaPage(doc, viewerCfg = {}) {
     if (!doc) return false;
-    const q = (sel) => { try { return doc.querySelector(sel); } catch (e) { return null; } };
-    const title = String(doc.title || '');
-    if (/Just a moment|Attention Required|잠시만 기다리|보안 확인/i.test(title)) return true;
-    if (q('#cf-challenge-running') || q('.cf-browser-verification') || q('#challenge-running') || q('#challenge-form')
-        || q('.cf-turnstile') || q('iframe[src*="challenges.cloudflare.com"]')) return true;
-    if (q('.g-recaptcha') || q('iframe[src*="recaptcha"]') || q('.h-captcha') || q('iframe[src*="hcaptcha"]')) return true;
+    // [v1.27.0 수정] 정상 회차 페이지의 비회원 댓글 작성란(그누보드)에는 캡차 입력칸·reCAPTCHA가 들어 있는 경우가 많아
+    // beta.7에서 소설 회차(본문이 Shadow DOM 안에 있어 겉으로는 비어 보임)를 캡차 화면으로 오판했습니다.
+    // 댓글 영역 안의 캡차는 무시하고, 회차 본문 영역이 있으면 사이트 자체 캡차로 보지 않습니다.
+    const COMMENT_AREA = '#bo_vc, #bo_vc_w, form[name="fviewcomment"], [id*="comment" i], [class*="comment" i], [id*="cmt" i], [class*="cmt" i]';
+    const outsideComments = (el) => !!el && !(el.closest && el.closest(COMMENT_AREA));
+    const qAll = (sel) => { try { return Array.from(doc.querySelectorAll(sel)); } catch (e) { return []; } };
+    const qOutside = (sel) => qAll(sel).find(outsideComments) || null;
 
-    const contentSels = [viewerCfg.novelContent, viewerCfg.imageContainer, 'article.novel-viewer', '#novel_content', '.vw-imgs', '#toon_content_imgs', '.view-padding']
+    const title = String(doc.title || '');
+    if (/Just a moment|Attention Required|잠시만 기다리/i.test(title)) return true;
+    if (qOutside('#cf-challenge-running') || qOutside('.cf-browser-verification') || qOutside('#challenge-running') || qOutside('#challenge-form')
+        || qOutside('.cf-turnstile') || qOutside('iframe[src*="challenges.cloudflare.com"]')) return true;
+
+    // 회차 본문/이미지 영역이 존재하면(내용이 아직 비어 있어도) 정상 회차 페이지로 판단
+    const contentSels = [viewerCfg.novelContent, viewerCfg.imageContainer, 'article.novel-viewer', '#novel_content', '.novel-epub-rendered', '.theme-novel-content', '.vw-imgs', '#toon_content_imgs', '.view-padding']
         .filter(Boolean).join(', ');
-    let hasContent = false;
-    try {
-        const el = contentSels ? doc.querySelector(contentSels) : null;
-        hasContent = !!(el && ((el.textContent || '').trim().length > 50 || (el.querySelectorAll && el.querySelectorAll('img').length > 0)));
-    } catch (e) {}
-    if (hasContent) return false;
-    const captchaEl = q('form[action*="captcha" i]') || q('input[name*="captcha" i]') || q('img[src*="captcha" i]') || q('#captcha') || q('[id*="captcha" i]');
-    const bodyText = String((doc.body && doc.body.textContent) || '').replace(/\s+/g, ' ');
-    const captchaText = /자동\s*입력\s*방지|로봇이\s*아닙니다|캡[챠차]|보안\s*문자|captcha/i.test(bodyText);
-    return !!(captchaEl || (captchaText && bodyText.length < 3000));
+    let hasViewer = false;
+    try { hasViewer = !!(contentSels && doc.querySelector(contentSels)); } catch (e) {}
+    if (!hasViewer) {
+        try { hasViewer = (extractDeepNovelText(doc, contentSels ? [contentSels] : []) || '').length > 50; } catch (e) {}
+    }
+    if (hasViewer) return false;
+
+    // 본문 영역이 전혀 없는 페이지에서만: 캡차 위젯·자체 캡차 폼(댓글 영역 밖)을 캡차 화면으로 판단
+    if (qOutside('.g-recaptcha') || qOutside('iframe[src*="recaptcha"]') || qOutside('.h-captcha') || qOutside('iframe[src*="hcaptcha"]')) return true;
+    const captchaEl = qOutside('form[action*="captcha" i]') || qOutside('input[name*="captcha" i]') || qOutside('img[src*="captcha" i]') || qOutside('#captcha');
+    if (/캡[챠차]|captcha|보안\s*확인|자동\s*입력\s*방지/i.test(title)) return true;
+    const bodyText = String((doc.body && doc.body.innerText) || (doc.body && doc.body.textContent) || '').replace(/\s+/g, ' ');
+    return !!captchaEl && bodyText.length < 3000;
 }
 
 /**

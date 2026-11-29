@@ -43,6 +43,13 @@ ${Array.from({ length: total }, (_, i) => total - i).map(n => `  <li class="ep-r
         return false;
     };
 
+    // 실제 그누보드 회차 페이지처럼 비회원 댓글 작성란에 캡차 입력칸이 있음 (정상 페이지를 캡차 화면으로 오판하지 않는지 확인용)
+    const commentForm = () => `<section id="bo_vc"><h2>댓글목록</h2></section>
+<aside id="bo_vc_w"><form name="fviewcomment" action="/bbs/write_comment_update.php" method="post">
+<textarea id="wr_content" name="wr_content"></textarea>
+<div id="captcha" class="captcha"><img src="/plugin/kcaptcha/kcaptcha_image.php" class="captcha_img" alt=""><input type="text" name="captcha_key" id="captcha_key"><span>자동등록방지 숫자를 입력하세요</span></div>
+<button type="submit">댓글등록</button></form></aside>`;
+
     const viewerPage = (n) => {
         const cc = customCaptcha(n);
         if (cc) return cc;
@@ -58,6 +65,7 @@ ${Array.from({ length: total }, (_, i) => total - i).map(n => `  <li class="ep-r
 <h1>${seriesTitle} ${n}화</h1>
 <div class="vw-imgs">${[1, 2, 3].map(k => `<img src="/img/${n}-${k}.png" width="300" height="400">`).join('')}</div>
 ${next}
+${commentForm()}
 </body></html>`;
     };
 
@@ -81,8 +89,11 @@ ${Array.from({ length: total }, (_, i) => total - i).map(n => `  <li class="ep-r
 <meta property="og:title" content="${novelTitle}"></head><body>
 <div class="crumb"><a href="/novel/200">${novelTitle}</a> <strong>${n}화</strong></div>
 <h1 class="ne-h1">${novelTitle} ${n}화</h1>
-<article class="novel-viewer">${paras}</article>
+<article class="novel-viewer"><div class="theme-novel-content"></div></article>
+<script>// 실제 사이트처럼 로드 직후 자바스크립트로 본문을 닫힌 Shadow DOM에 렌더링 (스크립트의 attachShadow 후킹은 그 전에 적용됨)
+window.addEventListener('load', function () { setTimeout(function () { var host = document.querySelector('.theme-novel-content'); var sr = host.attachShadow({ mode: 'closed' }); sr.innerHTML = ${JSON.stringify('<style>p{margin:0 0 1em}</style>')} + ${JSON.stringify(paras)}; }, 300); });</script>
 ${next}
+${commentForm()}
 </body></html>`;
     };
 

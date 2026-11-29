@@ -1,7 +1,7 @@
 import { tokiDownload, processItem, parseRangeSpec, resumeQueuedWork, startChainDownload } from './downloader.js';
 import { getChains, removeChain, finishChainManually } from './chain.js';
 import { startTabHeartbeat, getOrphanItems, discardOrphanItems, getQueue, TAB_ID, runSchedulerOnce, isSameSiteFamily } from './queue.js';
-import { getPacingSummary, clearPacingCooldown } from './pacing.js';
+import { getPacingSummary, clearPacingCooldown, resetPacing } from './pacing.js';
 import { getMergeSessions, getMergeSessionProgress, finalizeMergeSession, discardMergeSession, resumeMergeSession, installMergeWatcher, MERGE_STATUS } from './merge-session.js';
 import { getAntiSleepState } from './anti_sleep.js';
 import { detectSite } from './detector.js'; 
@@ -450,6 +450,7 @@ export async function main() {
             };
         },
         resumeNow: () => { clearPacingCooldown(); runSchedulerOnce(); },
+        resetSpeed: () => { resetPacing(); runSchedulerOnce(); },
         resumeWork: (sessionId, opts = {}) => resumeQueuedWork({ ...(sessionId ? { sessionId } : {}), ...(opts.chainId ? { chainId: opts.chainId } : {}), forceOrigin: !!opts.forceOrigin }),
         finishChain: (chainId) => { finishChainManually(chainId); removeChain(chainId); },
         discardOrphans: () => discardOrphanItems(getOrphanItems().filter(o => !o.mergeSessionId).map(o => o.id)),
