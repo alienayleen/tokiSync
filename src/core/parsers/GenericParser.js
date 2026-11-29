@@ -1,5 +1,6 @@
 import { BaseParser } from './BaseParser.js';
 import { extractDeepNovelText } from '../utils.js';
+import { stripSiteBrand } from '../title-clean.js';
 
 /**
  * GenericParser
@@ -1210,6 +1211,7 @@ export class GenericParser extends BaseParser {
 
         // 앞쪽의 불필요한 UP / NEW 배지 텍스트 제거
         title = title.replace(/^(UP|NEW)\s+/i, '').trim();
+        title = stripSiteBrand(title) || title; // [v1.27.0] 회차 제목의 사이트 이름 제거
 
         // 번호 셀렉터 매칭 실패 시 행 내부의 순수 숫자 배지(.wr-num, span, td 등) 자동 탐색
         if (!numRaw && el && typeof el.querySelectorAll === 'function') {
@@ -1442,7 +1444,8 @@ export class GenericParser extends BaseParser {
         if (/웹툰\s*미리보기|최신\s*웹툰|무료\s*웹툰|팝업레이어|로그인\s*하러/i.test(cleaned)) {
             return null;
         }
-        return cleaned;
+        // [v1.27.0] "뉴토끼469", "[북토끼]", "| newtoki" 등 사이트 이름 제거
+        return stripSiteBrand(cleaned) || null;
     }
 
     getSeriesTitle() {
@@ -1501,6 +1504,7 @@ export class GenericParser extends BaseParser {
             viewerCfg.episodeTitle || ['h1.ne-h1', '.vw-head-title', '.view-title', 'main h1', 'h1'],
             true
         ) || (viewerDocument?.title ? this._cleanSeriesTitleText(viewerDocument.title) : null) || "UnknownEpisode";
+        episodeTitle = stripSiteBrand(episodeTitle) || episodeTitle; // [v1.27.0] 사이트 이름 제거
 
         let episodeNum = this._extractValue(
             viewerDocument,

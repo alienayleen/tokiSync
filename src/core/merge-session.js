@@ -18,6 +18,7 @@ import { saveEpisodeData, loadEpisodeData, deleteEpisodeData, makeMergeKey } fro
 import { EpubBuilder } from './epub.js';
 import { TxtBuilder } from './txt.js';
 import { saveFile } from './utils.js';
+import { stripSiteBrand, stripSiteBrandFromFilename } from './title-clean.js';
 
 const SESSIONS_KEY = 'TOKI_MERGE_SESSIONS';
 
@@ -84,9 +85,9 @@ const numValue = (num) => {
     return parseInt(m[1], 10) + (m[2] ? parseInt(m[2], 10) / 1000 : 0);
 };
 
-const cleanTitle = (session) => (session.seriesTitle || session.rootFolder || 'TokiSync')
+const cleanTitle = (session) => stripSiteBrand((session.seriesTitle || session.rootFolder || 'TokiSync')
     .replace(/^\[[^\]]+\]\s*/, '')
-    .replace(/^Unknown\s*Series$/i, '')
+    .replace(/^Unknown\s*Series$/i, ''))
     .replace(/[<>:"/\\|?*]/g, '')
     .trim() || 'TokiSync';
 
@@ -318,9 +319,9 @@ export const finalizeMergeSession = async (sessionId, options = {}) => {
         if (session.kind === 'novelVolume') {
             const isTxt = session.novelFormat === 'txt';
             const builder = isTxt ? new TxtBuilder() : new EpubBuilder();
-            records.forEach(({ item, rec }) => builder.addChapter(rec.title || item.title, (rec.text || '').trim()));
+            records.forEach(({ item, rec }) => builder.addChapter(stripSiteBrand(rec.title || item.title) || (rec.title || item.title), (rec.text || '').trim()));
             logger.info(`📚 [합본] ${session.displayTitle} 단행본 조립 중... (${records.length}화)`, 'Merge');
-            const built = await builder.build({ series: session.seriesTitle, title: session.displayTitle, writer: session.siteName });
+            const built = await builder.build({ series: cleanTitle(session), title: stripSiteBrand(session.displayTitle || '') || cleanTitle(session), writer: stripSiteBrand((session.template && session.template.seriesMetadata && session.template.seriesMetadata.author) || ''), author: stripSiteBrand((session.template && session.template.seriesMetadata && session.template.seriesMetadata.author) || '') || undefined });
             const blob = built && typeof built.generateAsync === 'function' ? await built.generateAsync({ type: 'blob' }) : built;
             const fileName = `${baseName}${range ? ` (${range})` : ''}${partialMark}`;
             await saveFile(blob, fileName, saveType, isTxt ? 'txt' : 'epub', meta);
@@ -334,7 +335,7 @@ export const finalizeMergeSession = async (sessionId, options = {}) => {
                 const zip = new JSZip();
                 const usedNames = new Set();
                 for (const { item, rec } of chunk) {
-                    let name = rec.filename || `${item.num} - ${item.title}.cbz`;
+                    let name = stripSiteBrandFromFilename(rec.filename || `${item.num} - ${item.title}.cbz`);
                     if (usedNames.has(name)) name = name.replace(/(\.[^.]+)$/, `_${item.id}$1`);
                     usedNames.add(name);
                     const data = (rec.blob && typeof rec.blob.arrayBuffer === 'function') ? await rec.blob.arrayBuffer() : rec.blob;

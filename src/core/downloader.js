@@ -17,6 +17,7 @@ import { setQueuePaused, getQueuePaused, addEpisodesToQueue, initQueueScheduler,
 import { createMergeSession, resumeMergeSession, getMergeSessions } from './merge-session.js';
 import { getEffectiveMaxWorkers, clearPacingCooldown, getPacingWait } from './pacing.js';
 import { createChain, getChains, reopenStalledChain } from './chain.js';
+import { stripSiteBrand } from './title-clean.js';
 
 async function shouldSkipEpisode({
     numStr,
@@ -379,9 +380,9 @@ export async function tokiDownload(rangeSpec, policy = 'zipOfCbzs', forceOverwri
         // Determine Root Folder Name & Series Title
         const explicitSeriesTitle = (parser.getSeriesTitle() || '').trim();
         const rootFolder = parser.getFormattedTitle(seriesId, first.title, last.title, getCommonPrefix);
-        const seriesTitle = (explicitSeriesTitle || rootFolder.replace(/^\[[a-zA-Z0-9_\-]+\]\s*/, ''))
+        const seriesTitle = stripSiteBrand((explicitSeriesTitle || rootFolder.replace(/^\[[a-zA-Z0-9_\-]+\]\s*/, ''))
             .replace(/^Unknown\s*Series$/i, '')
-            .trim() || 'UnknownSeries';
+            .trim()) || 'UnknownSeries';
         const listPrefixTitle = (list.length > 1) ? getCommonPrefix(first.title, last.title) : "";
 
         // [v1.24.0] 수집 시점의 각 챕터별 원본 상세 제목 매핑 객체 구축
@@ -833,10 +834,10 @@ export async function startChainDownload(options = {}) {
     let viewerMeta = null;
     try { viewerMeta = parser.getViewerMetadata ? parser.getViewerMetadata(document) : null; } catch (e) {}
     const explicitSeriesTitle = (parser.getSeriesTitle() || '').trim();
-    const seriesTitle = (explicitSeriesTitle || seriesTitleHint || (viewerMeta && viewerMeta.seriesTitle) || '')
+    const seriesTitle = stripSiteBrand((explicitSeriesTitle || seriesTitleHint || (viewerMeta && viewerMeta.seriesTitle) || '')
         .replace(/^\[[^\]]+\]\s*/, '')
         .replace(/^Unknown\s*Series$/i, '')
-        .trim() || 'UnknownSeries';
+        .trim()) || 'UnknownSeries';
 
     // 같은 작품의 연속 받기가 이미 진행 중이면 중복 시작 차단
     const runningChain = getChains().find(c => c.seriesTitle === seriesTitle && c.status === 'running'

@@ -32,6 +32,7 @@ function cleanNovelParagraphs(html) {
 }
 
 import { EventBus, EVT } from './EventBus.js';
+import { stripSiteBrand, stripSiteBrandFromBodyHead, stripSiteBrandFromMeta } from './title-clean.js';
 
 export class TxtBuilder {
     constructor() {
@@ -39,11 +40,15 @@ export class TxtBuilder {
     }
 
     addChapter(title, textContent) {
+        // [v1.27.0] 소목차 제목("=== 제목 ===")과 본문 머리글에서 사이트 이름 제거
+        title = stripSiteBrand(title) || title;
+        textContent = stripSiteBrandFromBodyHead(textContent || '');
         this.content += `\n\n=== ${title} ===\n\n`;
         this.content += cleanNovelParagraphs(textContent);
     }
 
     async build(metadata = {}) {
+        metadata = stripSiteBrandFromMeta(metadata);
         try {
             // Return an object that duck-types JSZip's generateAsync
             return {

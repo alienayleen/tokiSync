@@ -1,3 +1,5 @@
+import { stripSiteBrand, stripSiteBrandFromBodyHead, stripSiteBrandFromMeta } from './title-clean.js';
+
 function escapeXml(unsafe) {
     if (typeof unsafe !== 'string') return '';
     return unsafe.replace(/[<>&'"]/g, function (c) {
@@ -18,6 +20,9 @@ export class EpubBuilder {
     }
 
     addChapter(title, textContent) {
+        // [v1.27.0] 목차(소목차) 제목과 본문 머리글에서 사이트 이름 제거
+        title = stripSiteBrand(title) || title;
+        textContent = stripSiteBrandFromBodyHead(textContent || '');
         // Simple text to HTML conversion
         // Splits by newlines and wraps in <p>
         const htmlContent = textContent
@@ -31,6 +36,7 @@ export class EpubBuilder {
     }
 
     async build(metadata = {}) {
+        metadata = stripSiteBrandFromMeta(metadata);
         try {
             const zip = new JSZip();
             const title = escapeXml(metadata.title || "Unknown Title");

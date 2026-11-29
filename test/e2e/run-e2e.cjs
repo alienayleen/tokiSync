@@ -200,6 +200,23 @@ async function waitFor(fn, timeoutMs, label) {
         result.error = e.message;
     }
     result.downloads = await savedFiles();
+    // [v1.27.0] 저장 파일명에 사이트 이름이 남아 있으면 실패
+    const branded = result.downloads.filter(n => /뉴토끼|북토끼|마나토끼|newtoki|booktoki|manatoki/i.test(n));
+    if (branded.length) {
+        result.ok = false;
+        result.error = `파일명에 사이트 이름이 남음: ${branded.join(', ')}`;
+    }
+    // 합본 TXT의 목차(소목차) 제목·머리글에 사이트 이름이 남았는지 검사
+    for (const name of result.downloads.filter(n => /\.txt$/i.test(n) && !/리포트/.test(n))) {
+        await sleep(500);
+        const text = await page.evaluate((n) => GM_getValue(`__E2E_TEXT_${n}`, ''), name).catch(() => '');
+        const heads = (text.match(/^=== .* ===$/gm) || []);
+        result.txtHeads = heads;
+        if (/뉴토끼|북토끼|마나토끼|newtoki|booktoki|manatoki/i.test(text)) {
+            result.ok = false;
+            result.error = `TXT 내용(목차 제목 등)에 사이트 이름이 남음: ${heads.join(' / ')}`;
+        }
+    }
     if (pageErrors.length) {
         result.ok = false;
         result.error = `페이지 오류 발생: ${pageErrors.slice(0, 3).join(' | ')}`;
