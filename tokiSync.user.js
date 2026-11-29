@@ -277,6 +277,15 @@ var utils = __webpack_require__(924);
 
 const SESSIONS_KEY = 'TOKI_MERGE_SESSIONS';
 
+// chain.js가 이 모듈을 import하므로 순환 참조를 피하려고 연속 받기 상태는 저장소에서 직접 읽음
+const readChainsRaw = () => {
+    try {
+        if (typeof GM_getValue !== 'undefined') return Object.values(GM_getValue('TOKI_CHAINS', {}) || {});
+        if (typeof localStorage !== 'undefined') return Object.values(JSON.parse(localStorage.getItem('TOKI_CHAINS') || '{}'));
+    } catch (e) {}
+    return [];
+};
+
 const MERGE_STATUS = {
     RUNNING: 'running',       // 수집 진행 중
     ATTENTION: 'attention',   // 실패/중단 회차 존재 → 사용자 선택 대기
@@ -458,6 +467,12 @@ const checkMergeSessions = async () => {
         const prog = getMergeSessionProgress(session, queue);
         if (prog.active > 0) continue;
 
+        // [v1.27.0] 순서대로 받기가 "멈춤" 상태면 합본 저장을 보류 (마지막 화 오판으로 일부만 저장되는 것 방지)
+        const blockingChain = readChainsRaw().find(c => c.mergeSessionId === session.id && c.status === 'stalled');
+        if (blockingChain) {
+            patchSession(session.id, { status: MERGE_STATUS.ATTENTION });
+            continue;
+        }
         if (prog.failed === 0 && prog.stored === prog.total) {
             await finalizeMergeSession(session.id);
         } else {
@@ -4492,10 +4507,12 @@ class GenericParser extends BaseParser {
 /***/ (function(__unused_webpack___webpack_module__, __webpack_exports__, __webpack_require__) {
 
 /* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   Ey: function() { return /* binding */ finishChainManually; },
 /* harmony export */   Kb: function() { return /* binding */ removeChain; },
 /* harmony export */   Tx: function() { return /* binding */ continueChain; },
 /* harmony export */   Us: function() { return /* binding */ createChain; },
-/* harmony export */   h: function() { return /* binding */ getChains; }
+/* harmony export */   h: function() { return /* binding */ getChains; },
+/* harmony export */   od: function() { return /* binding */ reopenStalledChain; }
 /* harmony export */ });
 /* unused harmony exports getChain, normalizeEpisodeUrl, stopChain, reopenChain */
 /* harmony import */ var _queue_js__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(302);
@@ -4578,7 +4595,7 @@ const normalizeEpisodeUrl = (url, base) => {
  * 순차 연속 받기 체인 생성 + 첫 회차 대기열 등록
  * @returns {{ chain: object, firstItemId: string }}
  */
-const createChain = ({ seriesTitle, startUrl, startNum = 1, endNum = null, template = {}, mergeSessionId = '' }) => {
+const createChain = ({ seriesTitle, startUrl, startNum = 1, endNum = null, knownMaxNum = null, template = {}, mergeSessionId = '' }) => {
     const id = `chain_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
     const startN = parseInt(startNum, 10) || 1;
     const firstNum = String(startN);
@@ -4587,6 +4604,8 @@ const createChain = ({ seriesTitle, startUrl, startNum = 1, endNum = null, templ
         seriesTitle,
         startNum: startN,
         endNum: endNum ? parseInt(endNum, 10) : null,
+        // [v1.27.0] 시작 시점에 목록에서 확인한 가장 큰 회차 번호 (다음화 링크를 못 찾았을 때 "마지막 화" 오판 방지용)
+        knownMaxNum: knownMaxNum ? parseInt(knownMaxNum, 10) : null,
         count: 1,
         seen: [normalizeEpisodeUrl(startUrl)],
         status: 'running',
@@ -4613,6 +4632,53 @@ const createChain = ({ seriesTitle, startUrl, startNum = 1, endNum = null, templ
     return { chain, firstItemId: (0,_queue_js__WEBPACK_IMPORTED_MODULE_0__/* .getQueueItemId */ .G8)(seriesTitle, firstNum) };
 };
 
+/**
+ * 연속 받기 멈춤: 다음 회차를 더 등록하지 않고, 합본 저장도 보류 (사용자가 "이어서 받기"로 해당 회차를 다시 받으면 이어짐)
+ */
+const stallChain = (chainId, item, reason) => {
+    const chain = patchChain(chainId, {
+        status: 'stalled',
+        stopReason: reason,
+        stalledItem: { id: item.id, url: item.episodeUrl, num: item.episodeNum, title: item.episodeTitle, seq: item.chainSeq || 0 }
+    });
+    if (chain) {
+        _logger_js__WEBPACK_IMPORTED_MODULE_3__.logger.warn(`⏸️ [연속 받기] ${chain.seriesTitle}: ${reason}`, 'Chain');
+        try { _EventBus_js__WEBPACK_IMPORTED_MODULE_4__/* .EventBus */ .l.emit(_EventBus_js__WEBPACK_IMPORTED_MODULE_4__/* .EVT */ .c.NOTIFY_ERROR, { msg: `[순서대로 받기] ${chain.seriesTitle}\n${reason}` }); } catch (e) {}
+    }
+};
+
+/**
+ * 멈춘 연속 받기 재개: 멈춘 회차를 다시 대기열에 넣어, 성공하면 그 페이지의 다음화부터 이어 받음
+ * @returns {string|null} 다시 등록한 큐 아이템 ID
+ */
+const reopenStalledChain = (chainId) => {
+    const chain = getChain(chainId);
+    if (!chain || chain.status !== 'stalled' || !chain.stalledItem) return null;
+    // 합본 세션이 이미 저장·폐기되었으면 이어 받을 곳이 없으므로 체인 기록만 정리
+    if (chain.mergeSessionId && !(0,_merge_session_js__WEBPACK_IMPORTED_MODULE_1__/* .getMergeSession */ .PE)(chain.mergeSessionId)) {
+        removeChain(chainId);
+        return null;
+    }
+    const it = chain.stalledItem;
+    (0,_queue_js__WEBPACK_IMPORTED_MODULE_0__/* .addEpisodesToQueue */ .id)([{
+        ...chain.template,
+        title: it.title || `${it.num}화`,
+        url: it.url,
+        episodeNum: it.num,
+        chainId: chain.id,
+        chainSeq: it.seq,
+        mergeSessionId: chain.mergeSessionId
+    }], chain.seriesTitle, { mergeSessionId: chain.mergeSessionId });
+    patchChain(chainId, { status: 'running', stopReason: '', stalledItem: null });
+    _logger_js__WEBPACK_IMPORTED_MODULE_3__.logger.info(`▶️ [연속 받기] ${chain.seriesTitle}: ${it.num}화를 다시 열어 다음화를 찾습니다.`, 'Chain');
+    return (0,_queue_js__WEBPACK_IMPORTED_MODULE_0__/* .getQueueItemId */ .G8)(chain.seriesTitle, String(it.num));
+};
+
+/** 연속 받기를 여기서 끝내기 (사용자 선택) */
+const finishChainManually = (chainId) => {
+    finishChain(chainId, '사용자가 여기까지로 끝냈습니다');
+};
+
 const finishChain = (chainId, reason) => {
     const chain = patchChain(chainId, { status: 'done', stopReason: reason });
     if (chain) _logger_js__WEBPACK_IMPORTED_MODULE_3__.logger.success(`🏁 [연속 받기] ${chain.seriesTitle}: ${reason} (총 ${chain.count}화)`, 'Chain');
@@ -4631,6 +4697,16 @@ const continueChain = (item, payload = {}, options = {}) => {
 
     const nextRaw = payload.nextEpisodeUrl;
     if (!nextRaw) {
+        // [v1.27.0 수정] 캡차 화면 등 정상 회차가 아닌 페이지에서는 다음화 링크가 없어 "마지막 화"로 오판하고 합본을 저장해 버렸습니다.
+        // 목록에서 확인한 마지막 회차보다 앞이면 끝내지 않고 "멈춤"으로 두어, 사용자가 확인 후 이어서 받게 합니다.
+        const seqNum = chain.startNum + (item.chainSeq || chain.count) - 1;
+        const pageNum = parseInt(payload.pageEpisodeNum, 10);
+        const currentNum = (pageNum > 0 && pageNum !== 0) ? Math.max(pageNum, seqNum) : seqNum;
+        const limit = chain.endNum || chain.knownMaxNum;
+        if (limit && currentNum < limit) {
+            stallChain(chain.id, item, `${currentNum}화에서 다음화 링크를 찾지 못했습니다 (목록상 ${limit}화까지 있음). 수집 창에 캡차나 오류 화면이 떠 있었는지 확인한 뒤 "이어서 받기"를 눌러 주세요.`);
+            return null;
+        }
         finishChain(chain.id, '다음화 링크가 없어 마지막 화로 판단했습니다');
         return null;
     }
@@ -7238,6 +7314,7 @@ async function fetchNovelTextViaApi(episodeUrl, config = {}, _isRetry = false) {
 /* harmony export */   CC: function() { return /* binding */ isBlockStatus; },
 /* harmony export */   Fh: function() { return /* binding */ getImageConcurrency; },
 /* harmony export */   HM: function() { return /* binding */ clearPacingCooldown; },
+/* harmony export */   Md: function() { return /* binding */ resetPacing; },
 /* harmony export */   Yf: function() { return /* binding */ getEpisodeGapMs; },
 /* harmony export */   ay: function() { return /* binding */ reportBlockSignal; },
 /* harmony export */   kU: function() { return /* binding */ reportPacingSuccess; },
@@ -7247,7 +7324,7 @@ async function fetchNovelTextViaApi(episodeUrl, config = {}, _isRetry = false) {
 /* harmony export */   xM: function() { return /* binding */ getEffectiveMaxWorkers; },
 /* harmony export */   z9: function() { return /* binding */ getPacingSummary; }
 /* harmony export */ });
-/* unused harmony exports PACING_LEVELS, MAX_LEVEL, RETRY_BACKOFF_MS, resetPacing */
+/* unused harmony exports PACING_LEVELS, MAX_LEVEL, RETRY_BACKOFF_MS */
 /* harmony import */ var _config_js__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(899);
 /**
  * tokiSync v1.27.0 - Adaptive Pacing (자동 속도 조절)
@@ -7322,6 +7399,13 @@ const saveState = (state) => {
 
 const update = (fn) => saveState(fn(getPacingState()));
 
+// [v1.27.0] 속도가 왜 바뀌었는지 사용자에게 보여 주기 위한 최근 기록 (최대 8건)
+const withHistory = (s, entry) => ({
+    ...s,
+    history: [{ at: now(), ...entry }, ...(Array.isArray(s.history) ? s.history : [])].slice(0, 8)
+});
+const levelName = (lv) => (PACING_LEVELS[lv] || PACING_LEVELS[DEFAULT_LEVEL]).name;
+
 /**
  * 회차 수집 성공 보고
  */
@@ -7329,7 +7413,9 @@ const reportPacingSuccess = () => update(s => {
     const okStreak = s.okStreak + 1;
     let level = s.level;
     let streak = okStreak;
+    let base = s;
     if (okStreak >= SPEEDUP_STREAK && level > 0) {
+        base = withHistory(s, { kind: 'speedup', reason: `${SPEEDUP_STREAK}회 연속 성공`, from: levelName(level), to: levelName(level - 1) });
         level -= 1;
         streak = 0;
     }
@@ -7337,7 +7423,7 @@ const reportPacingSuccess = () => update(s => {
     const sinceRest = s.sinceRest + 1;
     const needRest = sinceRest >= LONG_REST_EVERY;
     return {
-        ...s,
+        ...base,
         level,
         okStreak: streak,
         softFailStreak: 0,
@@ -7361,9 +7447,10 @@ const reportBlockSignal = (reason = '사이트 제한 신호', options = {}) => 
     }
     const stepMs = COOLDOWN_STEPS_MS[Math.min(backoffCount - 1, COOLDOWN_STEPS_MS.length - 1)];
     const cooldownMs = Math.max(stepMs, options.retryAfterMs || 0);
+    const nextLevel = Math.min(MAX_LEVEL, s.level + 2);
     return {
-        ...s,
-        level: Math.min(MAX_LEVEL, s.level + 2),
+        ...withHistory(s, { kind: 'block', reason, from: levelName(s.level), to: levelName(nextLevel), cooldownSec: Math.round(cooldownMs / 1000) }),
+        level: nextLevel,
         okStreak: 0,
         backoffCount,
         lastSignalAt: now(),
@@ -7378,8 +7465,12 @@ const reportBlockSignal = (reason = '사이트 제한 신호', options = {}) => 
 const reportSoftFailure = () => update(s => {
     const softFailStreak = s.softFailStreak + 1;
     const slowDown = softFailStreak >= 2;
+    const nextLevel = slowDown ? Math.min(MAX_LEVEL, s.level + 1) : s.level;
+    const base = (slowDown && nextLevel !== s.level)
+        ? withHistory(s, { kind: 'soft', reason: '회차 수집 실패/타임아웃 2회 연속', from: levelName(s.level), to: levelName(nextLevel) })
+        : s;
     return {
-        ...s,
+        ...base,
         okStreak: 0,
         softFailStreak: slowDown ? 0 : softFailStreak,
         level: slowDown ? Math.min(MAX_LEVEL, s.level + 1) : s.level
@@ -7389,7 +7480,7 @@ const reportSoftFailure = () => update(s => {
 /** 사용자가 "지금 재개"를 누른 경우: 쿨다운·휴식만 해제 (속도 단계는 유지) */
 const clearPacingCooldown = () => update(s => ({ ...s, cooldownUntil: 0, restUntil: 0, cooldownReason: '' }));
 
-/** 테스트/초기화용 */
+/** 테스트/초기화용, 그리고 사용자가 "속도 초기화"를 누른 경우 */
 const resetPacing = () => saveState(defaultState());
 
 /**
@@ -7448,7 +7539,8 @@ const getPacingSummary = () => {
         maxLevel: MAX_LEVEL,
         waitMs: wait.waitMs,
         waitKind: wait.kind,
-        waitReason: wait.reason
+        waitReason: wait.reason,
+        history: (Array.isArray(s.history) ? s.history : []).slice(0, 5)
     };
 };
 
@@ -10057,8 +10149,21 @@ class MenuModal {
                 if (!this._pacingTick) {
                     this._pacingTick = setTimeout(() => { this._pacingTick = null; render(); }, 1000);
                 }
-            } else if (state.hasMyActive && state.pacing) {
-                cards.push(`<div class="toki-work-card"><span class="toki-work-meta">🚦 수집 속도: ${esc(state.pacing.levelName)} (사이트 반응에 따라 자동 조절)</span></div>`);
+            }
+            // [v1.27.0] 현재 속도와 바뀐 이유(최근 기록) 표시 + 속도 초기화
+            if (state.pacing && (state.hasMyActive || state.pacing.level >= 2 || state.pacing.waitMs > 0)) {
+                const fmtTime = (t) => { try { return new Date(t).toLocaleTimeString('ko-KR', { hour12: false }); } catch (e) { return ''; } };
+                const hist = (state.pacing.history || []).map(h => {
+                    const arrow = h.from && h.to && h.from !== h.to ? ` (${esc(h.from)} → ${esc(h.to)})` : '';
+                    const cd = h.cooldownSec ? `, ${h.cooldownSec}초 쉼` : '';
+                    return `<div class="toki-work-meta">· ${fmtTime(h.at)} ${esc(h.reason)}${arrow}${cd}</div>`;
+                }).join('');
+                const slow = state.pacing.level >= 2;
+                cards.push(`<div class="toki-work-card ${slow ? 'is-warn' : ''}">
+                    <div class="toki-work-title">🚦 수집 속도: ${esc(state.pacing.levelName)} <span class="toki-work-meta">(사이트 반응에 따라 자동 조절)</span></div>
+                    ${hist ? `<div class="toki-work-meta">최근 속도가 바뀐 이유:</div>${hist}` : '<div class="toki-work-meta">아직 속도가 바뀐 기록이 없습니다.</div>'}
+                    <div class="toki-work-actions"><button class="toki-chip" data-work-action="reset-speed">↺ 속도 초기화 (보통으로)</button></div>
+                </div>`);
             }
 
             if (state.orphanCount > 0) {
@@ -10072,6 +10177,17 @@ class MenuModal {
                     </div>
                 </div>`);
             }
+
+            (state.stalledChains || []).forEach(ch => {
+                cards.push(`<div class="toki-work-card is-warn">
+                    <div class="toki-work-title">🔗 순서대로 받기 멈춤: ${esc(ch.title)}</div>
+                    <div class="toki-work-meta">${esc(ch.reason)}</div>
+                    <div class="toki-work-actions">
+                        <button class="toki-chip" data-work-action="resume-chain" data-id="${ch.id}">▶️ 이어서 받기</button>
+                        <button class="toki-chip" data-work-action="finish-chain" data-id="${ch.id}">🏁 여기까지로 끝내기</button>
+                    </div>
+                </div>`);
+            });
 
             state.sessions.forEach(sess => {
                 let statusText = '';
@@ -10136,12 +10252,18 @@ class MenuModal {
             try {
                 if (action === 'resume-now' && this.handlers.resumeNow) {
                     this.handlers.resumeNow();
+                } else if (action === 'reset-speed' && this.handlers.resetSpeed) {
+                    if (popupWindow.confirm('자동 속도를 "보통"으로 되돌리고 쉬는 시간도 해제할까요?\n(사이트가 계속 제한하면 다시 자동으로 느려집니다)')) this.handlers.resetSpeed();
                 } else if (action === 'resume-orphans' && this.handlers.resumeWork) {
                     await this.handlers.resumeWork();
                 } else if (action === 'discard-orphans' && this.handlers.discardOrphans) {
                     if (popupWindow.confirm('중단된 개별 작업을 대기열에서 지우시겠습니까?')) this.handlers.discardOrphans();
                 } else if (action === 'resume-session' && this.handlers.resumeWork) {
                     await this.handlers.resumeWork(id);
+                } else if (action === 'resume-chain' && this.handlers.resumeWork) {
+                    await this.handlers.resumeWork(null, { chainId: id });
+                } else if (action === 'finish-chain' && this.handlers.finishChain) {
+                    if (popupWindow.confirm('순서대로 받기를 여기까지로 끝낼까요?')) this.handlers.finishChain(id);
                 } else if ((action === 'resume-session-here' || action === 'resume-orphans-here') && this.handlers.resumeWork) {
                     const fromHost = btn.getAttribute('data-host') || '원래 도메인';
                     const here = popupWindow.opener && popupWindow.opener.location ? popupWindow.opener.location.hostname : '현재 도메인';
@@ -13853,6 +13975,11 @@ async function resumeQueuedWork(options = {}) {
         // 이 탭 소유지만 스케줄러가 없는(새로고침 전 작업) 대기/진행 항목도 이어받기
         count += (0,core_queue/* reclaimOrphanItems */.G7)({ ids: (0,core_queue/* getQueue */.IS)().filter(q => q.ownerTabId === core_queue/* TAB_ID */.Os && !q.mergeSessionId && (q.status === 'pending' || q.status === 'processing') && !core_queue/* activeWorkers */.mR.has(q.id)).map(q => q.id), targetOrigin, forceOrigin });
     }
+    // [v1.27.0] "멈춤" 상태인 순서대로 받기는 멈춘 회차를 다시 열어 다음화부터 이어 받음
+    const stalled = (0,chain/* getChains */.h)().filter(c => c.status === 'stalled'
+        && (options.sessionId ? c.mergeSessionId === options.sessionId : (options.chainId ? c.id === options.chainId : true)));
+    stalled.forEach(c => { if ((0,chain/* reopenStalledChain */.od)(c.id)) count++; });
+
     (0,anti_sleep/* startSilentAudio */.yS)();
     const targets = (0,core_queue/* getQueue */.IS)()
         .filter(q => q.status === 'pending' && q.ownerTabId === core_queue/* TAB_ID */.Os)
@@ -13869,7 +13996,7 @@ async function resumeQueuedWork(options = {}) {
  * @returns {Promise<boolean>} 시작 여부
  */
 async function startChainDownload(options = {}) {
-    const { startUrl, startNum = 1, endNum = null, seriesTitleHint = '' } = options;
+    const { startUrl, startNum = 1, endNum = null, knownMaxNum = null, seriesTitleHint = '' } = options;
     if (!startUrl) {
         EventBus/* EventBus */.l.emit(EventBus/* EVT */.c.NOTIFY_ERROR, { msg: '시작할 회차 주소를 찾지 못했습니다.' });
         return false;
@@ -13952,7 +14079,7 @@ async function startChainDownload(options = {}) {
         mergeSessionId = session.id;
     }
 
-    const { firstItemId } = (0,chain/* createChain */.Us)({ seriesTitle, startUrl, startNum: startN, endNum, template, mergeSessionId });
+    const { firstItemId } = (0,chain/* createChain */.Us)({ seriesTitle, startUrl, startNum: startN, endNum, knownMaxNum, template, mergeSessionId });
     core_logger.logger.info(`🔗 [순서대로 받기] ${seriesTitle}: ${startN}화부터 ${endNum ? `${endNum}화까지` : '마지막 화까지'} 같은 창에서 다음화를 따라가며 받습니다.${mergeKind ? ' (끝나면 합본 저장)' : ''}`, 'Chain');
 
     (0,anti_sleep/* startSilentAudio */.yS)().then(ok => {
@@ -14351,30 +14478,32 @@ async function main() {
             const parsed = list.map(li => parser.parseListItem(li.element || li))
                 .map(p => ({ ...p, n: parseInt(p.num, 10) }))
                 .filter(p => p.src);
+            // 목록 첫 페이지는 보통 최신 회차를 보여 주므로 가장 큰 번호를 "목록상 마지막 화"로 기억 (마지막 화 오판 방지)
+            const knownMaxNum = parsed.reduce((mx, p) => (p.n > mx ? p.n : mx), 0) || null;
             const one = parsed.find(p => p.n === 1);
-            if (one) return { url: one.src, num: 1, title: one.title, source: 'list' };
+            if (one) return { url: one.src, num: 1, title: one.title, source: 'list', knownMaxNum };
             // 목록에 1화가 없으면: "첫화/첫회/1화" 버튼 → 뷰어 회차 선택 드롭다운 → 목록의 가장 앞 회차 순으로 시도
             const firstBtn = Array.from(document.querySelectorAll('a[href]')).find(a => {
                 const t = (a.textContent || '').replace(/\s+/g, '');
                 return /^(첫화|첫회|첫편|첫화보기|첫회보기|1화보기|1화)$/.test(t);
             });
-            if (firstBtn) return { url: firstBtn.href, num: 1, title: '1화', source: 'firstButton' };
+            if (firstBtn) return { url: firstBtn.href, num: 1, title: '1화', source: 'firstButton', knownMaxNum };
             try {
                 if (typeof parser._collectViaViewerDropdown === 'function') {
                     const dd = await parser._collectViaViewerDropdown(list);
                     if (dd && dd.length) {
                         const dp = dd.map(li => parser.parseListItem(li)).map(p => ({ ...p, n: parseInt(p.num, 10) })).filter(p => p.src);
                         const pick = dp.find(p => p.n === 1) || dp.reduce((a, b) => ((b.n || 1e9) < (a.n || 1e9) ? b : a), dp[0]);
-                        if (pick) return { url: pick.src, num: pick.n || 1, title: pick.title, source: 'dropdown' };
+                        if (pick) return { url: pick.src, num: pick.n || 1, title: pick.title, source: 'dropdown', knownMaxNum };
                     }
                 }
             } catch (e) {
                 console.warn('[TokiSync] 회차 드롭다운 탐색 실패:', e);
             }
             const minItem = parsed.reduce((a, b) => ((b.n || 1e9) < (a.n || 1e9) ? b : a), parsed[0]);
-            return { url: minItem.src, num: minItem.n || 1, title: minItem.title, source: 'listMin', warn: true };
+            return { url: minItem.src, num: minItem.n || 1, title: minItem.title, source: 'listMin', warn: true, knownMaxNum };
         },
-        startChain: (start, endNum) => startChainDownload({ startUrl: start.url, startNum: start.num, endNum, seriesTitleHint: start.seriesTitle || '' }),
+        startChain: (start, endNum) => startChainDownload({ startUrl: start.url, startNum: start.num, endNum, knownMaxNum: start.knownMaxNum || null, seriesTitleHint: start.seriesTitle || '' }),
         // ── [v1.27.0] 중단된 작업 / 합본 세션 상태 ───────────────
         getWorkState: () => {
             const orphans = (0,core_queue/* getOrphanItems */.Vl)();
@@ -14410,6 +14539,8 @@ async function main() {
                 orphanCount: orphans.filter(o => !o.mergeSessionId).length,
                 orphanTitles,
                 orphanForeignHosts,
+                // 합본이 아닌(개별 저장) 순서대로 받기 중 멈춘 것
+                stalledChains: chains.filter(c => c.status === 'stalled' && !c.mergeSessionId).map(c => ({ id: c.id, title: c.seriesTitle, reason: c.stopReason })),
                 currentHost: hereHost,
                 sessions,
                 antiSleep: (0,anti_sleep/* getAntiSleepState */.DY)(),
@@ -14418,7 +14549,9 @@ async function main() {
             };
         },
         resumeNow: () => { (0,pacing/* clearPacingCooldown */.HM)(); (0,core_queue/* runSchedulerOnce */.gi)(); },
-        resumeWork: (sessionId, opts = {}) => resumeQueuedWork({ ...(sessionId ? { sessionId } : {}), forceOrigin: !!opts.forceOrigin }),
+        resetSpeed: () => { (0,pacing/* resetPacing */.Md)(); (0,core_queue/* runSchedulerOnce */.gi)(); },
+        resumeWork: (sessionId, opts = {}) => resumeQueuedWork({ ...(sessionId ? { sessionId } : {}), ...(opts.chainId ? { chainId: opts.chainId } : {}), forceOrigin: !!opts.forceOrigin }),
+        finishChain: (chainId) => { (0,chain/* finishChainManually */.Ey)(chainId); (0,chain/* removeChain */.Kb)(chainId); },
         discardOrphans: () => (0,core_queue/* discardOrphanItems */.fb)((0,core_queue/* getOrphanItems */.Vl)().filter(o => !o.mergeSessionId).map(o => o.id)),
         saveMergeNow: (sessionId) => (0,merge_session/* finalizeMergeSession */.pj)(sessionId, { allowPartial: true }),
         discardMerge: async (sessionId) => {
@@ -14648,6 +14781,45 @@ let isWorkerExtractorInitialized = false;
 let workerIpcCleanup = null;
 
 /**
+ * [v1.27.0] 보안 확인(캡차) 화면 판별
+ * - 클라우드플레어 챌린지/Turnstile, reCAPTCHA, hCaptcha는 요소만으로 판별
+ * - 그누보드 등 사이트 자체 캡차(자동입력 방지 문자)는 회차 본문/이미지가 없을 때만 캡차로 판단
+ *   (정상 회차 페이지의 비회원 댓글 작성란에도 캡차 입력칸이 있을 수 있기 때문)
+ */
+function detectCaptchaPage(doc, viewerCfg = {}) {
+    if (!doc) return false;
+    // [v1.27.0 수정] 정상 회차 페이지의 비회원 댓글 작성란(그누보드)에는 캡차 입력칸·reCAPTCHA가 들어 있는 경우가 많아
+    // beta.7에서 소설 회차(본문이 Shadow DOM 안에 있어 겉으로는 비어 보임)를 캡차 화면으로 오판했습니다.
+    // 댓글 영역 안의 캡차는 무시하고, 회차 본문 영역이 있으면 사이트 자체 캡차로 보지 않습니다.
+    const COMMENT_AREA = '#bo_vc, #bo_vc_w, form[name="fviewcomment"], [id*="comment" i], [class*="comment" i], [id*="cmt" i], [class*="cmt" i]';
+    const outsideComments = (el) => !!el && !(el.closest && el.closest(COMMENT_AREA));
+    const qAll = (sel) => { try { return Array.from(doc.querySelectorAll(sel)); } catch (e) { return []; } };
+    const qOutside = (sel) => qAll(sel).find(outsideComments) || null;
+
+    const title = String(doc.title || '');
+    if (/Just a moment|Attention Required|잠시만 기다리/i.test(title)) return true;
+    if (qOutside('#cf-challenge-running') || qOutside('.cf-browser-verification') || qOutside('#challenge-running') || qOutside('#challenge-form')
+        || qOutside('.cf-turnstile') || qOutside('iframe[src*="challenges.cloudflare.com"]')) return true;
+
+    // 회차 본문/이미지 영역이 존재하면(내용이 아직 비어 있어도) 정상 회차 페이지로 판단
+    const contentSels = [viewerCfg.novelContent, viewerCfg.imageContainer, 'article.novel-viewer', '#novel_content', '.novel-epub-rendered', '.theme-novel-content', '.vw-imgs', '#toon_content_imgs', '.view-padding']
+        .filter(Boolean).join(', ');
+    let hasViewer = false;
+    try { hasViewer = !!(contentSels && doc.querySelector(contentSels)); } catch (e) {}
+    if (!hasViewer) {
+        try { hasViewer = ((0,utils/* extractDeepNovelText */.vx)(doc, contentSels ? [contentSels] : []) || '').length > 50; } catch (e) {}
+    }
+    if (hasViewer) return false;
+
+    // 본문 영역이 전혀 없는 페이지에서만: 캡차 위젯·자체 캡차 폼(댓글 영역 밖)을 캡차 화면으로 판단
+    if (qOutside('.g-recaptcha') || qOutside('iframe[src*="recaptcha"]') || qOutside('.h-captcha') || qOutside('iframe[src*="hcaptcha"]')) return true;
+    const captchaEl = qOutside('form[action*="captcha" i]') || qOutside('input[name*="captcha" i]') || qOutside('img[src*="captcha" i]') || qOutside('#captcha');
+    if (/캡[챠차]|captcha|보안\s*확인|자동\s*입력\s*방지/i.test(title)) return true;
+    const bodyText = String((doc.body && doc.body.innerText) || (doc.body && doc.body.textContent) || '').replace(/\s+/g, ' ');
+    return !!captchaEl && bodyText.length < 3000;
+}
+
+/**
  * [v1.27.0] 뷰어 페이지에서 "다음화" 링크 주소 찾기 (순차 연속 받기용)
  * - 규칙의 viewer.nextEpisode 셀렉터 → id/class/rel에 next가 들어간 링크 → "다음화/다음 회/다음편" 텍스트 링크 순
  * - href가 없거나(#, javascript:) 비활성(disabled)이거나 현재 주소와 같은 링크는 제외
@@ -14793,14 +14965,12 @@ function initWorkerExtractor() {
                 console.warn('[TokiSync:Worker] 안티 슬립 기동 실패 (무시 가능):', e.message);
             }
 
-            // CF Challenge Check
-            const isCloudflare = document.title.includes('Just a moment') ||
-                                 document.getElementById('cf-challenge-running') ||
-                                 document.querySelector('.cf-browser-verification') ||
-                                 document.getElementById('challenge-running');
-            
+            // CF Challenge / 사이트 자체 캡차 Check ([v1.27.0] 캡차 화면을 회차로 오인해 수집·"마지막 화" 판단하던 문제 방지)
+            const startViewerCfg = (msg.payload && msg.payload.matchedRule && msg.payload.matchedRule.viewer) || {};
+            const isCloudflare = detectCaptchaPage(document, startViewerCfg);
+
             if (isCloudflare) {
-                console.warn("⚠️ [TokiSync:Worker] 클라우드플레어 보안 챌린지 감지 - 대기 모드 진입");
+                console.warn("⚠️ [TokiSync:Worker] 보안 확인(캡차) 화면 감지 - 대기 모드 진입");
                 (0,ipc_broker/* sendToParent */.Ac)('CAPTCHA_DETECTED', { queueId });
                 return;
             }
