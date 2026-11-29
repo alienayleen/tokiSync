@@ -71,6 +71,13 @@ const saveState = (state) => {
 
 const update = (fn) => saveState(fn(getPacingState()));
 
+// [v1.27.0] 속도가 왜 바뀌었는지 사용자에게 보여 주기 위한 최근 기록 (최대 8건)
+const withHistory = (s, entry) => ({
+    ...s,
+    history: [{ at: now(), ...entry }, ...(Array.isArray(s.history) ? s.history : [])].slice(0, 8)
+});
+const levelName = (lv) => (PACING_LEVELS[lv] || PACING_LEVELS[DEFAULT_LEVEL]).name;
+
 /**
  * 회차 수집 성공 보고
  */
@@ -78,7 +85,9 @@ export const reportPacingSuccess = () => update(s => {
     const okStreak = s.okStreak + 1;
     let level = s.level;
     let streak = okStreak;
+    let base = s;
     if (okStreak >= SPEEDUP_STREAK && level > 0) {
+        base = withHistory(s, { kind: 'speedup', reason: `${SPEEDUP_STREAK}회 연속 성공`, from: levelName(level), to: levelName(level - 1) });
         level -= 1;
         streak = 0;
     }
@@ -86,7 +95,7 @@ export const reportPacingSuccess = () => update(s => {
     const sinceRest = s.sinceRest + 1;
     const needRest = sinceRest >= LONG_REST_EVERY;
     return {
-        ...s,
+        ...base,
         level,
         okStreak: streak,
         softFailStreak: 0,
@@ -110,9 +119,10 @@ export const reportBlockSignal = (reason = '사이트 제한 신호', options = 
     }
     const stepMs = COOLDOWN_STEPS_MS[Math.min(backoffCount - 1, COOLDOWN_STEPS_MS.length - 1)];
     const cooldownMs = Math.max(stepMs, options.retryAfterMs || 0);
+    const nextLevel = Math.min(MAX_LEVEL, s.level + 2);
     return {
-        ...s,
-        level: Math.min(MAX_LEVEL, s.level + 2),
+        ...withHistory(s, { kind: 'block', reason, from: levelName(s.level), to: levelName(nextLevel), cooldownSec: Math.round(cooldownMs / 1000) }),
+        level: nextLevel,
         okStreak: 0,
         backoffCount,
         lastSignalAt: now(),
@@ -127,8 +137,12 @@ export const reportBlockSignal = (reason = '사이트 제한 신호', options = 
 export const reportSoftFailure = () => update(s => {
     const softFailStreak = s.softFailStreak + 1;
     const slowDown = softFailStreak >= 2;
+    const nextLevel = slowDown ? Math.min(MAX_LEVEL, s.level + 1) : s.level;
+    const base = (slowDown && nextLevel !== s.level)
+        ? withHistory(s, { kind: 'soft', reason: '회차 수집 실패/타임아웃 2회 연속', from: levelName(s.level), to: levelName(nextLevel) })
+        : s;
     return {
-        ...s,
+        ...base,
         okStreak: 0,
         softFailStreak: slowDown ? 0 : softFailStreak,
         level: slowDown ? Math.min(MAX_LEVEL, s.level + 1) : s.level
@@ -138,7 +152,7 @@ export const reportSoftFailure = () => update(s => {
 /** 사용자가 "지금 재개"를 누른 경우: 쿨다운·휴식만 해제 (속도 단계는 유지) */
 export const clearPacingCooldown = () => update(s => ({ ...s, cooldownUntil: 0, restUntil: 0, cooldownReason: '' }));
 
-/** 테스트/초기화용 */
+/** 테스트/초기화용, 그리고 사용자가 "속도 초기화"를 누른 경우 */
 export const resetPacing = () => saveState(defaultState());
 
 /**
@@ -197,6 +211,7 @@ export const getPacingSummary = () => {
         maxLevel: MAX_LEVEL,
         waitMs: wait.waitMs,
         waitKind: wait.kind,
-        waitReason: wait.reason
+        waitReason: wait.reason,
+        history: (Array.isArray(s.history) ? s.history : []).slice(0, 5)
     };
 };

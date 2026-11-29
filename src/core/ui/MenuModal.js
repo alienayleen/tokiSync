@@ -858,8 +858,21 @@ export class MenuModal {
                 if (!this._pacingTick) {
                     this._pacingTick = setTimeout(() => { this._pacingTick = null; render(); }, 1000);
                 }
-            } else if (state.hasMyActive && state.pacing) {
-                cards.push(`<div class="toki-work-card"><span class="toki-work-meta">🚦 수집 속도: ${esc(state.pacing.levelName)} (사이트 반응에 따라 자동 조절)</span></div>`);
+            }
+            // [v1.27.0] 현재 속도와 바뀐 이유(최근 기록) 표시 + 속도 초기화
+            if (state.pacing && (state.hasMyActive || state.pacing.level >= 2 || state.pacing.waitMs > 0)) {
+                const fmtTime = (t) => { try { return new Date(t).toLocaleTimeString('ko-KR', { hour12: false }); } catch (e) { return ''; } };
+                const hist = (state.pacing.history || []).map(h => {
+                    const arrow = h.from && h.to && h.from !== h.to ? ` (${esc(h.from)} → ${esc(h.to)})` : '';
+                    const cd = h.cooldownSec ? `, ${h.cooldownSec}초 쉼` : '';
+                    return `<div class="toki-work-meta">· ${fmtTime(h.at)} ${esc(h.reason)}${arrow}${cd}</div>`;
+                }).join('');
+                const slow = state.pacing.level >= 2;
+                cards.push(`<div class="toki-work-card ${slow ? 'is-warn' : ''}">
+                    <div class="toki-work-title">🚦 수집 속도: ${esc(state.pacing.levelName)} <span class="toki-work-meta">(사이트 반응에 따라 자동 조절)</span></div>
+                    ${hist ? `<div class="toki-work-meta">최근 속도가 바뀐 이유:</div>${hist}` : '<div class="toki-work-meta">아직 속도가 바뀐 기록이 없습니다.</div>'}
+                    <div class="toki-work-actions"><button class="toki-chip" data-work-action="reset-speed">↺ 속도 초기화 (보통으로)</button></div>
+                </div>`);
             }
 
             if (state.orphanCount > 0) {
@@ -873,6 +886,17 @@ export class MenuModal {
                     </div>
                 </div>`);
             }
+
+            (state.stalledChains || []).forEach(ch => {
+                cards.push(`<div class="toki-work-card is-warn">
+                    <div class="toki-work-title">🔗 순서대로 받기 멈춤: ${esc(ch.title)}</div>
+                    <div class="toki-work-meta">${esc(ch.reason)}</div>
+                    <div class="toki-work-actions">
+                        <button class="toki-chip" data-work-action="resume-chain" data-id="${ch.id}">▶️ 이어서 받기</button>
+                        <button class="toki-chip" data-work-action="finish-chain" data-id="${ch.id}">🏁 여기까지로 끝내기</button>
+                    </div>
+                </div>`);
+            });
 
             state.sessions.forEach(sess => {
                 let statusText = '';
@@ -937,12 +961,18 @@ export class MenuModal {
             try {
                 if (action === 'resume-now' && this.handlers.resumeNow) {
                     this.handlers.resumeNow();
+                } else if (action === 'reset-speed' && this.handlers.resetSpeed) {
+                    if (popupWindow.confirm('자동 속도를 "보통"으로 되돌리고 쉬는 시간도 해제할까요?\n(사이트가 계속 제한하면 다시 자동으로 느려집니다)')) this.handlers.resetSpeed();
                 } else if (action === 'resume-orphans' && this.handlers.resumeWork) {
                     await this.handlers.resumeWork();
                 } else if (action === 'discard-orphans' && this.handlers.discardOrphans) {
                     if (popupWindow.confirm('중단된 개별 작업을 대기열에서 지우시겠습니까?')) this.handlers.discardOrphans();
                 } else if (action === 'resume-session' && this.handlers.resumeWork) {
                     await this.handlers.resumeWork(id);
+                } else if (action === 'resume-chain' && this.handlers.resumeWork) {
+                    await this.handlers.resumeWork(null, { chainId: id });
+                } else if (action === 'finish-chain' && this.handlers.finishChain) {
+                    if (popupWindow.confirm('순서대로 받기를 여기까지로 끝낼까요?')) this.handlers.finishChain(id);
                 } else if ((action === 'resume-session-here' || action === 'resume-orphans-here') && this.handlers.resumeWork) {
                     const fromHost = btn.getAttribute('data-host') || '원래 도메인';
                     const here = popupWindow.opener && popupWindow.opener.location ? popupWindow.opener.location.hostname : '현재 도메인';

@@ -16,6 +16,45 @@ let isWorkerExtractorInitialized = false;
 let workerIpcCleanup = null;
 
 /**
+ * [v1.27.0] 보안 확인(캡차) 화면 판별
+ * - 클라우드플레어 챌린지/Turnstile, reCAPTCHA, hCaptcha는 요소만으로 판별
+ * - 그누보드 등 사이트 자체 캡차(자동입력 방지 문자)는 회차 본문/이미지가 없을 때만 캡차로 판단
+ *   (정상 회차 페이지의 비회원 댓글 작성란에도 캡차 입력칸이 있을 수 있기 때문)
+ */
+export function detectCaptchaPage(doc, viewerCfg = {}) {
+    if (!doc) return false;
+    // [v1.27.0 수정] 정상 회차 페이지의 비회원 댓글 작성란(그누보드)에는 캡차 입력칸·reCAPTCHA가 들어 있는 경우가 많아
+    // beta.7에서 소설 회차(본문이 Shadow DOM 안에 있어 겉으로는 비어 보임)를 캡차 화면으로 오판했습니다.
+    // 댓글 영역 안의 캡차는 무시하고, 회차 본문 영역이 있으면 사이트 자체 캡차로 보지 않습니다.
+    const COMMENT_AREA = '#bo_vc, #bo_vc_w, form[name="fviewcomment"], [id*="comment" i], [class*="comment" i], [id*="cmt" i], [class*="cmt" i]';
+    const outsideComments = (el) => !!el && !(el.closest && el.closest(COMMENT_AREA));
+    const qAll = (sel) => { try { return Array.from(doc.querySelectorAll(sel)); } catch (e) { return []; } };
+    const qOutside = (sel) => qAll(sel).find(outsideComments) || null;
+
+    const title = String(doc.title || '');
+    if (/Just a moment|Attention Required|잠시만 기다리/i.test(title)) return true;
+    if (qOutside('#cf-challenge-running') || qOutside('.cf-browser-verification') || qOutside('#challenge-running') || qOutside('#challenge-form')
+        || qOutside('.cf-turnstile') || qOutside('iframe[src*="challenges.cloudflare.com"]')) return true;
+
+    // 회차 본문/이미지 영역이 존재하면(내용이 아직 비어 있어도) 정상 회차 페이지로 판단
+    const contentSels = [viewerCfg.novelContent, viewerCfg.imageContainer, 'article.novel-viewer', '#novel_content', '.novel-epub-rendered', '.theme-novel-content', '.vw-imgs', '#toon_content_imgs', '.view-padding']
+        .filter(Boolean).join(', ');
+    let hasViewer = false;
+    try { hasViewer = !!(contentSels && doc.querySelector(contentSels)); } catch (e) {}
+    if (!hasViewer) {
+        try { hasViewer = (extractDeepNovelText(doc, contentSels ? [contentSels] : []) || '').length > 50; } catch (e) {}
+    }
+    if (hasViewer) return false;
+
+    // 본문 영역이 전혀 없는 페이지에서만: 캡차 위젯·자체 캡차 폼(댓글 영역 밖)을 캡차 화면으로 판단
+    if (qOutside('.g-recaptcha') || qOutside('iframe[src*="recaptcha"]') || qOutside('.h-captcha') || qOutside('iframe[src*="hcaptcha"]')) return true;
+    const captchaEl = qOutside('form[action*="captcha" i]') || qOutside('input[name*="captcha" i]') || qOutside('img[src*="captcha" i]') || qOutside('#captcha');
+    if (/캡[챠차]|captcha|보안\s*확인|자동\s*입력\s*방지/i.test(title)) return true;
+    const bodyText = String((doc.body && doc.body.innerText) || (doc.body && doc.body.textContent) || '').replace(/\s+/g, ' ');
+    return !!captchaEl && bodyText.length < 3000;
+}
+
+/**
  * [v1.27.0] 뷰어 페이지에서 "다음화" 링크 주소 찾기 (순차 연속 받기용)
  * - 규칙의 viewer.nextEpisode 셀렉터 → id/class/rel에 next가 들어간 링크 → "다음화/다음 회/다음편" 텍스트 링크 순
  * - href가 없거나(#, javascript:) 비활성(disabled)이거나 현재 주소와 같은 링크는 제외
@@ -161,14 +200,12 @@ export function initWorkerExtractor() {
                 console.warn('[TokiSync:Worker] 안티 슬립 기동 실패 (무시 가능):', e.message);
             }
 
-            // CF Challenge Check
-            const isCloudflare = document.title.includes('Just a moment') ||
-                                 document.getElementById('cf-challenge-running') ||
-                                 document.querySelector('.cf-browser-verification') ||
-                                 document.getElementById('challenge-running');
-            
+            // CF Challenge / 사이트 자체 캡차 Check ([v1.27.0] 캡차 화면을 회차로 오인해 수집·"마지막 화" 판단하던 문제 방지)
+            const startViewerCfg = (msg.payload && msg.payload.matchedRule && msg.payload.matchedRule.viewer) || {};
+            const isCloudflare = detectCaptchaPage(document, startViewerCfg);
+
             if (isCloudflare) {
-                console.warn("⚠️ [TokiSync:Worker] 클라우드플레어 보안 챌린지 감지 - 대기 모드 진입");
+                console.warn("⚠️ [TokiSync:Worker] 보안 확인(캡차) 화면 감지 - 대기 모드 진입");
                 sendToParent('CAPTCHA_DETECTED', { queueId });
                 return;
             }
