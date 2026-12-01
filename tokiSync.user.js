@@ -584,7 +584,8 @@ const finalizeMergeSession = async (sessionId, options = {}) => {
         if (session.kind === 'novelVolume') {
             const isTxt = session.novelFormat === 'txt';
             const builder = isTxt ? new txt/* TxtBuilder */.I() : new epub/* EpubBuilder */.s();
-            records.forEach(({ item, rec }) => builder.addChapter((0,title_clean/* stripSiteBrand */.dl)(rec.title || item.title) || (rec.title || item.title), (rec.text || '').trim()));
+            // 소목차: 사이트 이름 제거, "웹툰 미리보기"·작품명뿐인 제목은 "○화"로
+            records.forEach(({ item, rec }) => builder.addChapter((0,title_clean/* cleanEpisodeTitle */.nA)(rec.title || item.title, item.num, session.seriesTitle), (rec.text || '').trim()));
             logger.logger.info(`📚 [합본] ${session.displayTitle} 단행본 조립 중... (${records.length}화)`, 'Merge');
             const built = await builder.build({ series: cleanTitle(session), title: (0,title_clean/* stripSiteBrand */.dl)(session.displayTitle || '') || cleanTitle(session), writer: (0,title_clean/* stripSiteBrand */.dl)((session.template && session.template.seriesMetadata && session.template.seriesMetadata.author) || ''), author: (0,title_clean/* stripSiteBrand */.dl)((session.template && session.template.seriesMetadata && session.template.seriesMetadata.author) || '') || undefined });
             const blob = built && typeof built.generateAsync === 'function' ? await built.generateAsync({ type: 'blob' }) : built;
@@ -6520,7 +6521,7 @@ function initBatchWorkerController() {
         let reuseNext = null;
         if (item.chainId) {
             const pageTitle = (0,_title_clean_js__WEBPACK_IMPORTED_MODULE_12__/* .stripSiteBrand */ .dl)((payload.pageEpisodeTitle || '').trim());
-            if (pageTitle && pageTitle !== 'UnknownEpisode') {
+            if (pageTitle && pageTitle !== 'UnknownEpisode' && !(0,_title_clean_js__WEBPACK_IMPORTED_MODULE_12__/* .isGenericEpisodeTitle */ .j2)(pageTitle, item.title)) {
                 item.episodeTitle = pageTitle;
                 (0,_queue_js__WEBPACK_IMPORTED_MODULE_2__/* .updateQueueItem */ .Gg)(matchedId, { episodeTitle: pageTitle });
                 if (item.mergeSessionId) (0,_merge_session_js__WEBPACK_IMPORTED_MODULE_10__/* .updateMergeItemMeta */ .WD)(item.mergeSessionId, matchedId, { title: pageTitle });
@@ -6583,7 +6584,9 @@ function initBatchWorkerController() {
         });
 
         try {
-            const { category, destination, novelFormat, episodeTitle, episodeNum, rootFolder, title, matchedRule, localNameTemplate } = item;
+            const { category, destination, novelFormat, episodeNum, rootFolder, title, matchedRule, localNameTemplate } = item;
+            // [v1.27.0] 목차·파일명에 쓸 회차 제목: 사이트 이름 제거 + "웹툰 미리보기"처럼 실제 제목이 아니면 "○화"
+            const episodeTitle = (0,_title_clean_js__WEBPACK_IMPORTED_MODULE_12__/* .cleanEpisodeTitle */ .nA)(item.episodeTitle, episodeNum, title);
             const isNovel = (category === 'Novel' || category === 'novel');
             const siteName = matchedRule?.name || "TokiSync Parser";
 
@@ -11070,6 +11073,8 @@ function showProgressModal() {
 /* harmony export */   $b: function() { return /* binding */ stripSiteBrandFromBodyHead; },
 /* harmony export */   dl: function() { return /* binding */ stripSiteBrand; },
 /* harmony export */   gA: function() { return /* binding */ stripSiteBrandFromMeta; },
+/* harmony export */   j2: function() { return /* binding */ isGenericEpisodeTitle; },
+/* harmony export */   nA: function() { return /* binding */ cleanEpisodeTitle; },
 /* harmony export */   qt: function() { return /* binding */ stripSiteBrandFromFilename; }
 /* harmony export */ });
 /**
@@ -11149,6 +11154,36 @@ function stripSiteBrandFromMeta(metadata = {}) {
         if (typeof out[k] === 'string') out[k] = stripSiteBrand(out[k]) || (k === 'author' || k === 'writer' ? '' : out[k]);
     });
     return out;
+}
+
+// 실제 회차 제목이 아닌 사이트 꾸밈말·분류명 (이것들로만 이루어진 제목은 "○화"로 바꿈)
+const GENERIC_WORD = /^(?:웹툰|웹소설|소설|만화|일본만화|성인웹툰|일반웹툰|완결웹툰|완결|연재|미리보기|무료|최신|사이트|바로가기|홈|unknown|unknownepisode|unknownseries|untitled|episode|제목없음|없음)$/i;
+
+/**
+ * 회차 제목이 실제 제목이 아닌지 판별 ("웹툰 미리보기", "소설", 빈 값, 작품명만 있는 경우 등)
+ * @param {string} title 사이트 이름을 지운 뒤의 제목
+ * @param {string} [seriesTitle] 작품명 (제목이 작품명과 같으면 회차 제목이 아님)
+ */
+function isGenericEpisodeTitle(title, seriesTitle = '') {
+    const s = stripSiteBrand(String(title || '')).trim();
+    if (!s) return true;
+    const norm = (x) => String(x || '').replace(/\s+/g, '').toLowerCase();
+    if (seriesTitle && norm(s) === norm(stripSiteBrand(seriesTitle))) return true;
+    const tokens = s.split(/[\s\-|:·~/\[\]()]+/).filter(Boolean);
+    return tokens.length > 0 && tokens.every(tok => GENERIC_WORD.test(tok));
+}
+
+/**
+ * 목차·파일명에 쓸 회차 제목: 사이트 이름을 지우고, 실제 제목이 아니면 "○화"로 바꿈
+ * @param {string} title 원래 회차 제목
+ * @param {string|number} num 회차 번호 (앞자리 0 제거)
+ * @param {string} [seriesTitle] 작품명
+ */
+function cleanEpisodeTitle(title, num, seriesTitle = '') {
+    const s = stripSiteBrand(String(title || '')).trim();
+    if (!isGenericEpisodeTitle(s, seriesTitle)) return s;
+    const n = parseInt(String(num || '').replace(/_.*/, ''), 10);
+    return Number.isFinite(n) && n > 0 ? `${n}화` : (s || String(title || '').trim());
 }
 
 
