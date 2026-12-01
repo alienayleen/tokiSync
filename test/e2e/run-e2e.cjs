@@ -1,7 +1,7 @@
 /**
  * TokiSync E2E 시험 (실제 Chromium + 빌드 번들 + 가짜 사이트)
  * 사용: node test/e2e/run-e2e.cjs [scenario]
- *   scenario: range (기본) | captcha | captcha-stuck | chain | chain-captcha | chain-stall | resume | domain-switch | stale-cooldown
+ *   scenario: range (기본) | captcha | captcha-stuck | chain | chain-from | chain-resume-done | chain-captcha | chain-stall | resume | domain-switch | stale-cooldown
  *   novel-<scenario>: 소설 목록/뷰어로 같은 시나리오 실행 (예: novel-resume)
  *   E2E_SLEEP=slow: 대기 속도 설정을 바꿔 실행
  * 사전 조건: npm run build:core (dist/tokiSync.user.js)
@@ -131,6 +131,47 @@ async function waitFor(fn, timeoutMs, label) {
             await waitFor(() => page.evaluate(() => GM_getValue('TOKI_QUEUE_PAUSED', false)), 120000, '캡차 지속 시 일시 정지');
             await waitFor(() => logs.some(l => l.includes('DIALOG') && l.includes('보안 확인')), 10000, '캡차 알림 표시');
             result.ok = true;
+        } else if (baseScenario === 'chain-from') {
+            // 지정한 회차(2화)부터 다음화로 끝까지 → (2-3화) 합본
+            await page.evaluate((novel) => { if (novel) { GM_setValue('TOKI_NOVEL_MODE', 'singleVolume'); GM_setValue('TOKI_NOVEL_FORMAT', 'txt'); } else { GM_setValue('TOKI_DOWNLOAD_POLICY', 'zipOfCbzs'); } }, IS_NOVEL);
+            const dash = await openDashboard();
+            await dash.fill('#toki-chain-start', '2');
+            await dash.click('#toki-btn-chain-start');
+            await waitFor(async () => (await savedFiles()).some(n => /\((2-3화)\)\.(zip|txt|epub)$/.test(n)), 200000, '2화부터 3화까지 합본 저장');
+            const ep1Hits = site.hits.filter(h => /\/(ep)?1$/.test(h));
+            if (ep1Hits.length) throw new Error(`1화를 받음: ${ep1Hits.join(', ')}`);
+            result.ok = true;
+        } else if (baseScenario === 'chain-resume-done') {
+            // 순서대로 받기가 1화에서 "끝남"으로 기록되고 대기열이 빈 상태에서 이어받기 →
+            // 바로 1화짜리 합본을 저장하지 않고, 마지막 회차를 다시 열어 다음화를 찾아 3화까지 받아야 함
+            await page.evaluate((novel) => { if (novel) { GM_setValue('TOKI_NOVEL_MODE', 'singleVolume'); GM_setValue('TOKI_NOVEL_FORMAT', 'txt'); } else { GM_setValue('TOKI_DOWNLOAD_POLICY', 'zipOfCbzs'); } }, IS_NOVEL);
+            let dash = await openDashboard();
+            await dash.click('#toki-btn-chain-start');
+            await waitFor(() => page.evaluate(() => Object.values(GM_getValue('TOKI_MERGE_SESSIONS', {})).some(s => (s.storedIds || []).length >= 1)), 90000, '1화 보관');
+            for (const p of context.pages()) { if (p !== page) await p.close().catch(() => {}); }
+            await page.evaluate(() => {
+                const chains = GM_getValue('TOKI_CHAINS', {});
+                const sessions = GM_getValue('TOKI_MERGE_SESSIONS', {});
+                const sess = Object.values(sessions)[0];
+                Object.values(chains).forEach(c => {
+                    c.status = 'done'; c.stopReason = '다음화 링크가 없어 마지막 화로 판단했습니다';
+                    c.count = 1; c.seen = c.seen.slice(0, 1); c.lastUrl = sess.items[0].url;
+                });
+                sess.items = sess.items.slice(0, 1);
+                sess.storedIds = sess.storedIds.slice(0, 1);
+                GM_setValue('TOKI_CHAINS', chains);
+                GM_setValue('TOKI_MERGE_SESSIONS', sessions);
+                GM_setValue('TOKI_DOWNLOAD_QUEUE', GM_getValue('TOKI_DOWNLOAD_QUEUE', []).filter(q => !q.chainId));
+            });
+            await page.reload();
+            await sleep(2500);
+            dash = await openDashboard();
+            await waitFor(() => dash.$('[data-work-action="resume-session"]'), 10000, '이어받기 버튼 표시');
+            await dash.click('[data-work-action="resume-session"]');
+            await waitFor(async () => (await savedFiles()).some(n => /\((1-3화)\)\.(zip|txt|epub)$/.test(n)), 200000, '이어받은 뒤 3화까지 합본 저장');
+            const files = await savedFiles();
+            if (files.some(n => /\((1화)\)/.test(n))) throw new Error(`이어받기 직후 1화짜리 합본이 먼저 저장됨: ${files.join(', ')}`);
+            result.ok = true;
         } else if (baseScenario === 'chain-captcha' || baseScenario === 'chain-stall') {
             // chain-captcha: 2화에서 사이트 자체 캡차 화면 → 풀린 뒤 이어서 3화까지 합본 (캡차 화면을 마지막 화로 오판하지 않아야 함)
             // chain-stall: 2화 페이지에 다음화 링크가 한 번 빠짐 → 목록상 3화까지 있으므로 "멈춤"(합본 보류) → 이어서 받기 → 3화까지 합본
@@ -200,6 +241,23 @@ async function waitFor(fn, timeoutMs, label) {
         result.error = e.message;
     }
     result.downloads = await savedFiles();
+    // [v1.27.0] 저장 파일명에 사이트 이름이 남아 있으면 실패
+    const branded = result.downloads.filter(n => /뉴토끼|북토끼|마나토끼|newtoki|booktoki|manatoki/i.test(n));
+    if (branded.length) {
+        result.ok = false;
+        result.error = `파일명에 사이트 이름이 남음: ${branded.join(', ')}`;
+    }
+    // 합본 TXT의 목차(소목차) 제목·머리글에 사이트 이름이 남았는지 검사
+    for (const name of result.downloads.filter(n => /\.txt$/i.test(n) && !/리포트/.test(n))) {
+        await sleep(500);
+        const text = await page.evaluate((n) => GM_getValue(`__E2E_TEXT_${n}`, ''), name).catch(() => '');
+        const heads = (text.match(/^=== .* ===$/gm) || []);
+        result.txtHeads = heads;
+        if (/뉴토끼|북토끼|마나토끼|newtoki|booktoki|manatoki/i.test(text)) {
+            result.ok = false;
+            result.error = `TXT 내용(목차 제목 등)에 사이트 이름이 남음: ${heads.join(' / ')}`;
+        }
+    }
     if (pageErrors.length) {
         result.ok = false;
         result.error = `페이지 오류 발생: ${pageErrors.slice(0, 3).join(' | ')}`;

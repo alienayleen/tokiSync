@@ -1,3 +1,4 @@
+import { stripSiteBrand, stripSiteBrandFromMeta } from './title-clean.js';
 
 export class CbzBuilder {
     constructor() {
@@ -6,10 +7,12 @@ export class CbzBuilder {
 
     addChapter(title, images) {
         // images: array of { blob, ext }
-        this.chapters.push({ title, images });
+        // [v1.27.0] 제목에서 사이트 이름 제거
+        this.chapters.push({ title: stripSiteBrand(title) || title, images });
     }
 
     async build(metadata = {}) {
+        metadata = stripSiteBrandFromMeta(metadata);
         try {
             const zip = new JSZip();
             

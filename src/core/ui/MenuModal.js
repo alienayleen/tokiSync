@@ -57,11 +57,12 @@ export class MenuModal {
                             <label class="toki-label">순서대로 끝까지 받기 (권장: 전체 다운로드)</label>
                             <div class="toki-btn-group-row" style="gap: 8px;">
                                 <button class="toki-btn-action toki-btn-sm toki-flex-1" id="toki-btn-chain-start">
-                                    <span>🔗 1화부터 다음화로 끝까지 받기</span>
+                                    <span>🔗 다음화로 끝까지 받기</span>
                                 </button>
+                                <input type="number" id="toki-chain-start" class="toki-input" min="1" placeholder="시작 회차(비우면 1화)" style="max-width: 150px;">
                                 <input type="number" id="toki-chain-end" class="toki-input" min="1" placeholder="끝 회차(선택)" style="max-width: 130px;">
                             </div>
-                            <div class="toki-text-xs toki-mt-8 toki-ml-4">1화를 열어 받은 뒤 같은 창에서 "다음화"를 눌러 넘어가며 마지막 화까지 받습니다. 목록이 페이지로 나뉘어도 상관없습니다. 회차 페이지에서 누르면 그 화부터 시작합니다.</div>
+                            <div class="toki-text-xs toki-mt-8 toki-ml-4">시작 회차(비우면 1화)를 열어 받은 뒤 같은 창에서 "다음화"를 눌러 넘어가며 마지막 화(또는 끝 회차)까지 받습니다. 목록이 페이지로 나뉘어도 상관없습니다. 회차 페이지에서 시작 회차를 비우고 누르면 그 화부터 시작합니다.</div>
                         </div>
                         <div class="toki-control-group">
                             <label class="toki-label">에피소드 범위 지정</label>
@@ -427,12 +428,18 @@ export class MenuModal {
             chainBtn.onclick = async () => {
                 chainBtn.disabled = true;
                 try {
-                    const start = await this.handlers.resolveChainStart();
+                    const startVal = parseInt((doc.getElementById('toki-chain-start') || {}).value, 10);
+                    const start = await this.handlers.resolveChainStart(isNaN(startVal) ? null : startVal);
                     const endVal = parseInt((doc.getElementById('toki-chain-end') || {}).value, 10);
                     const endNum = isNaN(endVal) ? null : endVal;
+                    if (endNum && endNum < start.num) {
+                        popupWindow.alert(`끝 회차(${endNum}화)가 시작 회차(${start.num}화)보다 앞입니다.`);
+                        return;
+                    }
                     const sourceText = {
                         current: '지금 보고 있는 회차',
-                        list: '목록의 1화',
+                        list: '목록',
+                        allPages: '전체 회차 목록',
                         firstButton: '페이지의 "첫화" 버튼',
                         dropdown: '회차 선택 목록',
                         listMin: '목록에서 가장 앞 회차 (1화를 찾지 못함)'

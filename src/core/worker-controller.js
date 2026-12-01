@@ -15,6 +15,7 @@ import { TxtBuilder } from './txt.js';
 import { saveFile } from './utils.js';
 import { getMergeSession, storeMergeEpisode, scheduleMergeCheck, installMergeWatcher, updateMergeItemMeta } from './merge-session.js';
 import { continueChain } from './chain.js';
+import { stripSiteBrand, stripSiteBrandFromFilename } from './title-clean.js';
 import { reportPacingSuccess, reportBlockSignal } from './pacing.js';
 
 // Reference for the single worker popup (used in sequential mode)
@@ -551,7 +552,7 @@ export function initBatchWorkerController() {
         //           가능하면 같은 수집 창에서 "다음화"로 넘어가 이어 받습니다(창을 닫았다 여는 대신).
         let reuseNext = null;
         if (item.chainId) {
-            const pageTitle = (payload.pageEpisodeTitle || '').trim();
+            const pageTitle = stripSiteBrand((payload.pageEpisodeTitle || '').trim());
             if (pageTitle && pageTitle !== 'UnknownEpisode') {
                 item.episodeTitle = pageTitle;
                 updateQueueItem(matchedId, { episodeTitle: pageTitle });
@@ -665,7 +666,8 @@ export function initBatchWorkerController() {
                         series: title || rootFolder,
                         title: episodeTitle,
                         number: episodeNum,
-                        writer: siteName
+                        writer: stripSiteBrand(item.seriesMetadata?.author || ''), // [v1.27.0] 저자란에 사이트/규칙 이름 대신 작가명(없으면 빈칸)
+                        author: stripSiteBrand(item.seriesMetadata?.author || '') || undefined
                     });
                     blob = await innerZip.generateAsync({ type: "blob" });
                 } else {
@@ -694,7 +696,8 @@ export function initBatchWorkerController() {
                         series: title || rootFolder,
                         title: episodeTitle,
                         number: episodeNum,
-                        writer: siteName
+                        writer: stripSiteBrand(item.seriesMetadata?.author || ''), // [v1.27.0] 저자란에 사이트/규칙 이름 대신 작가명(없으면 빈칸)
+                        author: stripSiteBrand(item.seriesMetadata?.author || '') || undefined
                     });
                     blob = await innerZip.generateAsync({ type: "blob" });
                 }
@@ -718,8 +721,8 @@ export function initBatchWorkerController() {
                     // local / native: 사용자 설정 localNameTemplate 동적 파싱 적용 + 작품명(문서 이름) 자동 포함 보장
                     const template = getConfig().localNameTemplate || "{number:4} - {title}";
                     const rawSeriesCandidate = item.seriesMetadata?.originalSeriesTitle || title || rootFolder || '';
-                    const cleanSeries = rawSeriesCandidate.replace(/^\[[^\]]+\]\s*/, '').replace(/^Unknown\s*Series$/i, '').trim();
-                    const rawEpTitle = (episodeTitle || '').trim();
+                    const cleanSeries = stripSiteBrand(rawSeriesCandidate.replace(/^\[[^\]]+\]\s*/, '').replace(/^Unknown\s*Series$/i, '').trim());
+                    const rawEpTitle = stripSiteBrand((episodeTitle || '').trim()) || (episodeTitle || '').trim();
                     const hasSeriesInTitle = !cleanSeries || rawEpTitle.includes(cleanSeries);
                     const effectiveEpTitle = (!template.includes('{series}') && !hasSeriesInTitle)
                         ? `${cleanSeries} ${rawEpTitle}`.trim()
@@ -737,6 +740,8 @@ export function initBatchWorkerController() {
                     }
                 }
 
+                // [v1.27.0] 최종 파일명에서도 사이트 이름 제거 (템플릿·이전 데이터에 섞여 들어온 경우 대비)
+                fullFilename = stripSiteBrandFromFilename(fullFilename) || fullFilename;
                 console.log(`[WorkerController] [배치 저장] 파일 조립 완료 (정책: ${destination}). 전송 시작: ${fullFilename}.${extension}`);
             
                 const isLocal = (destination === 'local' || destination === 'native');

@@ -81,6 +81,11 @@
             const list = window.GM_getValue('__E2E_SAVED_FILES', []);
             list.push(this.download);
             window.GM_setValue('__E2E_SAVED_FILES', list);
+            // TXT는 내용(목차 제목 "=== … ===" 포함)도 기록해 사이트 이름이 섞였는지 검사할 수 있게 함
+            if (/\.txt$/i.test(this.download)) {
+                const name = this.download;
+                fetch(this.href).then(r => r.text()).then(t => window.GM_setValue(`__E2E_TEXT_${name}`, t.slice(0, 20000))).catch(() => {});
+            }
         }
         return origClick.apply(this, arguments);
     };

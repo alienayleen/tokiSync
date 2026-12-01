@@ -86,6 +86,7 @@ export const createChain = ({ seriesTitle, startUrl, startNum = 1, endNum = null
         knownMaxNum: knownMaxNum ? parseInt(knownMaxNum, 10) : null,
         count: 1,
         seen: [normalizeEpisodeUrl(startUrl)],
+        startUrl,
         status: 'running',
         mergeSessionId,
         template,
@@ -150,6 +151,41 @@ export const reopenStalledChain = (chainId) => {
     patchChain(chainId, { status: 'running', stopReason: '', stalledItem: null });
     logger.info(`▶️ [연속 받기] ${chain.seriesTitle}: ${it.num}화를 다시 열어 다음화를 찾습니다.`, 'Chain');
     return getQueueItemId(chain.seriesTitle, String(it.num));
+};
+
+/**
+ * [v1.27.0] 이어받기 시 받을 회차가 남아 있지 않은 연속 받기(끝남/진행 중이나 대기열이 빈 상태)를
+ * 마지막으로 받은 회차부터 다시 열어 다음화가 있는지 찾음. "사용자가 여기까지로 끝냈습니다"는 제외.
+ * @returns {string|null} 다시 등록한 큐 아이템 ID
+ */
+export const reopenChainFromLast = (chainId) => {
+    const chain = getChain(chainId);
+    if (!chain || chain.status === 'stalled') return null;
+    if (chain.status === 'done' && /사용자가/.test(chain.stopReason || '')) return null;
+    if (chain.mergeSessionId && !getMergeSession(chain.mergeSessionId)) {
+        removeChain(chainId);
+        return null;
+    }
+    const active = getQueue().some(q => q.chainId === chainId && (q.status === 'pending' || q.status === 'processing'));
+    if (active) return null;
+    const seq = chain.count;
+    const num = String(chain.startNum + seq - 1);
+    const session = chain.mergeSessionId ? getMergeSession(chain.mergeSessionId) : null;
+    const sessItem = session ? (session.items.find(i => i.seq === seq) || session.items[session.items.length - 1]) : null;
+    const url = chain.lastUrl || (sessItem && sessItem.url) || chain.startUrl;
+    if (!url) return null;
+    addEpisodesToQueue([{
+        ...chain.template,
+        title: (sessItem && sessItem.title) || `${num}화`,
+        url,
+        episodeNum: (sessItem && sessItem.num) || num,
+        chainId: chain.id,
+        chainSeq: seq,
+        mergeSessionId: chain.mergeSessionId
+    }], chain.seriesTitle, { mergeSessionId: chain.mergeSessionId });
+    patchChain(chainId, { status: 'running', stopReason: '' });
+    logger.info(`▶️ [연속 받기] ${chain.seriesTitle}: 마지막으로 받은 ${(sessItem && sessItem.num) || num}화를 다시 열어 다음화가 있는지 확인합니다.`, 'Chain');
+    return getQueueItemId(chain.seriesTitle, String((sessItem && sessItem.num) || num));
 };
 
 /** 연속 받기를 여기서 끝내기 (사용자 선택) */

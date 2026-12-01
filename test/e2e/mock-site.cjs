@@ -17,11 +17,12 @@ async function createMockSite(options = {}) {
     const seriesTitle = options.seriesTitle || '테스트웹툰';
     const hits = [];
 
-    const listPage = () => `<!doctype html><html><head><meta charset="utf-8"><title>${seriesTitle}</title>
+    // 실제 사이트처럼 제목 곳곳에 사이트 이름이 섞여 있음 (저장 파일명에서 지워지는지 확인용)
+    const listPage = () => `<!doctype html><html><head><meta charset="utf-8"><title>${seriesTitle} - 뉴토끼469</title>
 <meta name="subject" content="${seriesTitle}"></head><body>
-<h1 class="hero-v2-title">${seriesTitle}</h1>
+<h1 class="hero-v2-title">[뉴토끼] ${seriesTitle}</h1>
 <ul class="ep-list-v2">
-${Array.from({ length: total }, (_, i) => total - i).map(n => `  <li class="ep-row-v2"><a class="ep-row-v2-link" href="/webtoon/100/ep${n}"><span class="ep-row-v2-no">${n}</span><span class="ep-row-v2-title"><strong>${seriesTitle} ${n}화</strong></span></a></li>`).join('\n')}
+${Array.from({ length: total }, (_, i) => total - i).map(n => `  <li class="ep-row-v2"><a class="ep-row-v2-link" href="/webtoon/100/ep${n}"><span class="ep-row-v2-no">${n}</span><span class="ep-row-v2-title"><strong>${seriesTitle} ${n}화 - 뉴토끼469</strong></span></a></li>`).join('\n')}
 </ul></body></html>`;
 
     // 그누보드식 자체 캡차 화면 (자동입력 방지 문자). customCaptchaEp 회차를 처음 열 때 1회 표시 후 몇 초 뒤 정상 화면으로(사용자가 푼 상황)
@@ -59,10 +60,10 @@ ${Array.from({ length: total }, (_, i) => total - i).map(n => `  <li class="ep-r
             return `<!doctype html><html><head><meta charset="utf-8"><title>Just a moment...</title><meta http-equiv="refresh" content="${options.captchaRefreshSec || 8}"></head><body><div id="challenge-running">checking</div></body></html>`;
         }
         const next = (n < total && !dropNextOnce(n)) ? `<a id="goNextBtn" href="/webtoon/100/ep${n + 1}">다음화 ▶</a>` : `<a id="goNextBtn" href="#" class="disabled">다음화</a>`;
-        return `<!doctype html><html><head><meta charset="utf-8"><title>${seriesTitle} ${n}화</title>
+        return `<!doctype html><html><head><meta charset="utf-8"><title>${seriesTitle} ${n}화 | 뉴토끼469</title>
 <meta property="og:title" content="${seriesTitle}"></head><body>
 <div class="crumb"><a href="/webtoon/100">${seriesTitle}</a> <strong>${n}화</strong></div>
-<h1>${seriesTitle} ${n}화</h1>
+<h1>${seriesTitle} ${n}화 - 뉴토끼469</h1>
 <div class="vw-imgs">${[1, 2, 3].map(k => `<img src="/img/${n}-${k}.png" width="300" height="400">`).join('')}</div>
 ${next}
 ${commentForm()}
@@ -70,11 +71,11 @@ ${commentForm()}
     };
 
     const novelTitle = options.novelTitle || '테스트소설';
-    const novelListPage = () => `<!doctype html><html><head><meta charset="utf-8"><title>${novelTitle}</title>
+    const novelListPage = () => `<!doctype html><html><head><meta charset="utf-8"><title>${novelTitle} | 북토끼300</title>
 <meta name="subject" content="${novelTitle}"></head><body>
-<h1 class="hero-v2-title">${novelTitle}</h1>
+<h1 class="hero-v2-title">${novelTitle} - 북토끼300</h1>
 <ul class="novel-eps">
-${Array.from({ length: total }, (_, i) => total - i).map(n => `  <li class="ep-row-v2"><a href="/novel/200/${n}"><span class="ne-num">${n}</span><span class="ne-title">${novelTitle} ${n}화</span></a></li>`).join('\n')}
+${Array.from({ length: total }, (_, i) => total - i).map(n => `  <li class="ep-row-v2"><a href="/novel/200/${n}"><span class="ne-num">${n}</span><span class="ne-title">[북토끼] ${novelTitle} ${n}화</span></a></li>`).join('\n')}
 </ul></body></html>`;
     const novelViewerPage = (n) => {
         const cc = customCaptcha(n);
@@ -88,7 +89,7 @@ ${Array.from({ length: total }, (_, i) => total - i).map(n => `  <li class="ep-r
         return `<!doctype html><html><head><meta charset="utf-8"><title>${novelTitle} ${n}화</title>
 <meta property="og:title" content="${novelTitle}"></head><body>
 <div class="crumb"><a href="/novel/200">${novelTitle}</a> <strong>${n}화</strong></div>
-<h1 class="ne-h1">${novelTitle} ${n}화</h1>
+<h1 class="ne-h1">${novelTitle} ${n}화 (북토끼300)</h1>
 <article class="novel-viewer"><div class="theme-novel-content"></div></article>
 <script>// 실제 사이트처럼 로드 직후 자바스크립트로 본문을 닫힌 Shadow DOM에 렌더링 (스크립트의 attachShadow 후킹은 그 전에 적용됨)
 window.addEventListener('load', function () { setTimeout(function () { var host = document.querySelector('.theme-novel-content'); var sr = host.attachShadow({ mode: 'closed' }); sr.innerHTML = ${JSON.stringify('<style>p{margin:0 0 1em}</style>')} + ${JSON.stringify(paras)}; }, 300); });</script>

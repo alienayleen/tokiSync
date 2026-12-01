@@ -8,6 +8,7 @@ import { getOrphanItems, reclaimOrphanItems, runSchedulerOnce, updateQueueItem, 
 import { reportBlockSignal, reportPacingSuccess, getPacingState, getPacingWait, resetPacing, getEffectiveMaxWorkers, getEpisodeGapMs } from './pacing.js';
 import { createChain, continueChain, getChain } from './chain.js';
 import { findNextEpisodeUrl } from './worker-extractor.js';
+import { stripSiteBrand, stripSiteBrandFromFilename } from './title-clean.js';
 import { createMergeSession, storeMergeEpisode, finalizeMergeSession, checkMergeSessions, getMergeSession, MERGE_STATUS } from './merge-session.js';
 import { _resetMergeStoreForTest } from './merge-store.js';
 
@@ -1974,6 +1975,25 @@ test('[v1.27.0] findNextEpisodeUrl()은 "다음화" 링크를 찾고, 비활성�
     if (r1 !== 'https://newtoki469.com/webtoon/77/11') throw new Error(`다음화 탐지 실패: ${r1}`);
     const doc2 = make([mkA({ href: '#', id: 'goNextBtn', class: 'disabled' }, '다음화')]);
     if (findNextEpisodeUrl(doc2, {}) !== null) throw new Error('마지막 화의 비활성 다음화를 링크로 오인');
+});
+
+test('[v1.27.0] stripSiteBrand()는 제목·파일명에서 사이트 이름(번호·도메인·괄호 포함)만 지우고 실제 제목은 남겨야 합니다.', () => {
+    const cases = [
+        ['전지적 독자 시점 - 뉴토끼469', '전지적 독자 시점'],
+        ['전지적 독자 시점 - 뉴토끼469 - 웹툰 무료', '전지적 독자 시점'],
+        ['[뉴토끼] 전지적 독자 시점 12화', '전지적 독자 시점 12화'],
+        ['뉴토끼469 | 전지적 독자 시점', '전지적 독자 시점'],
+        ['전지적 독자 시점 | newtoki469.com', '전지적 독자 시점'],
+        ['전지적 독자 시점 3화 (북토끼300)', '전지적 독자 시점 3화'],
+        ['토끼의 꿈 3화', '토끼의 꿈 3화'],
+        ['작품 - 2부 5화', '작품 - 2부 5화']
+    ];
+    for (const [input, expected] of cases) {
+        const got = stripSiteBrand(input);
+        if (got !== expected) throw new Error(`"${input}" → "${got}" (기대: "${expected}")`);
+    }
+    const fn = stripSiteBrandFromFilename('전지적 독자 시점 - 뉴토끼469 (1-3화).epub');
+    if (fn !== '전지적 독자 시점 (1-3화).epub') throw new Error(`파일명 정리 실패: ${fn}`);
 });
 
 // 테스트 기동

@@ -18,6 +18,7 @@ import { saveEpisodeData, loadEpisodeData, deleteEpisodeData, makeMergeKey } fro
 import { EpubBuilder } from './epub.js';
 import { TxtBuilder } from './txt.js';
 import { saveFile } from './utils.js';
+import { stripSiteBrand, stripSiteBrandFromFilename } from './title-clean.js';
 
 const SESSIONS_KEY = 'TOKI_MERGE_SESSIONS';
 
@@ -84,9 +85,9 @@ const numValue = (num) => {
     return parseInt(m[1], 10) + (m[2] ? parseInt(m[2], 10) / 1000 : 0);
 };
 
-const cleanTitle = (session) => (session.seriesTitle || session.rootFolder || 'TokiSync')
+const cleanTitle = (session) => stripSiteBrand((session.seriesTitle || session.rootFolder || 'TokiSync')
     .replace(/^\[[^\]]+\]\s*/, '')
-    .replace(/^Unknown\s*Series$/i, '')
+    .replace(/^Unknown\s*Series$/i, ''))
     .replace(/[<>:"/\\|?*]/g, '')
     .trim() || 'TokiSync';
 
@@ -165,7 +166,8 @@ export const storeMergeEpisode = async (queueItem, record) => {
     if (!getMergeSession(sessionId)) throw new Error('합본 세션을 찾을 수 없습니다 (폐기되었을 수 있음).');
     await saveEpisodeData(makeMergeKey(sessionId, queueItem.id), record);
     patchSession(sessionId, (s) => ({
-        storedIds: s.storedIds.includes(queueItem.id) ? s.storedIds : [...s.storedIds, queueItem.id]
+        storedIds: s.storedIds.includes(queueItem.id) ? s.storedIds : [...s.storedIds, queueItem.id],
+        lastStoredAt: Date.now()
     }));
 };
 
@@ -217,8 +219,14 @@ export const checkMergeSessions = async () => {
             patchSession(session.id, { status: MERGE_STATUS.ATTENTION });
             continue;
         }
-        if (prog.failed === 0 && prog.stored === prog.total) {
+        // [v1.27.0 수정] 이어받기 직후 새로 받은 회차가 하나도 없는데 저장되어 "갑자기 다운로드"되던 문제 방지:
+        //   이어받은 뒤 실제로 회차를 받아 보관한 경우에만 자동 합본 저장 (그 외에는 "지금 합본 저장"으로 직접 저장)
+        const resumedWithoutProgress = session.resumedAt && !(session.lastStoredAt > session.resumedAt);
+        if (prog.failed === 0 && prog.stored === prog.total && !resumedWithoutProgress) {
             await finalizeMergeSession(session.id);
+        } else if (prog.failed === 0 && prog.stored === prog.total) {
+            patchSession(session.id, { status: MERGE_STATUS.ATTENTION });
+            logger.info(`ℹ️ [합본] ${session.displayTitle}: 이어받았지만 새로 받을 회차가 없습니다. 합본 파일이 필요하면 "지금 합본 저장"을 눌러 주세요.`, 'Merge');
         } else {
             patchSession(session.id, { status: MERGE_STATUS.ATTENTION });
             logger.warn(`⚠️ [합본] ${session.displayTitle}: ${prog.stored}/${prog.total}화 보관, ${prog.failed}화 실패/중단. 대시보드에서 "실패 회차 재시도" 또는 "지금 합본 저장"을 선택하세요.`, 'Merge');
@@ -318,9 +326,9 @@ export const finalizeMergeSession = async (sessionId, options = {}) => {
         if (session.kind === 'novelVolume') {
             const isTxt = session.novelFormat === 'txt';
             const builder = isTxt ? new TxtBuilder() : new EpubBuilder();
-            records.forEach(({ item, rec }) => builder.addChapter(rec.title || item.title, (rec.text || '').trim()));
+            records.forEach(({ item, rec }) => builder.addChapter(stripSiteBrand(rec.title || item.title) || (rec.title || item.title), (rec.text || '').trim()));
             logger.info(`📚 [합본] ${session.displayTitle} 단행본 조립 중... (${records.length}화)`, 'Merge');
-            const built = await builder.build({ series: session.seriesTitle, title: session.displayTitle, writer: session.siteName });
+            const built = await builder.build({ series: cleanTitle(session), title: stripSiteBrand(session.displayTitle || '') || cleanTitle(session), writer: stripSiteBrand((session.template && session.template.seriesMetadata && session.template.seriesMetadata.author) || ''), author: stripSiteBrand((session.template && session.template.seriesMetadata && session.template.seriesMetadata.author) || '') || undefined });
             const blob = built && typeof built.generateAsync === 'function' ? await built.generateAsync({ type: 'blob' }) : built;
             const fileName = `${baseName}${range ? ` (${range})` : ''}${partialMark}`;
             await saveFile(blob, fileName, saveType, isTxt ? 'txt' : 'epub', meta);
@@ -334,7 +342,7 @@ export const finalizeMergeSession = async (sessionId, options = {}) => {
                 const zip = new JSZip();
                 const usedNames = new Set();
                 for (const { item, rec } of chunk) {
-                    let name = rec.filename || `${item.num} - ${item.title}.cbz`;
+                    let name = stripSiteBrandFromFilename(rec.filename || `${item.num} - ${item.title}.cbz`);
                     if (usedNames.has(name)) name = name.replace(/(\.[^.]+)$/, `_${item.id}$1`);
                     usedNames.add(name);
                     const data = (rec.blob && typeof rec.blob.arrayBuffer === 'function') ? await rec.blob.arrayBuffer() : rec.blob;
@@ -443,7 +451,9 @@ export const resumeMergeSession = async (sessionId, options = {}) => {
     });
     const pendingCount = session.items.length - verifiedStored.length;
     logger.info(`▶️ [합본] ${session.displayTitle} 이어받기: ${verifiedStored.length}화 보관됨, ${pendingCount}화 수집 예정`, 'Merge');
-    if (pendingCount === 0) scheduleMergeCheck(200);
+    patchSession(sessionId, { resumedAt: Date.now() });
+    // [v1.27.0 수정] 받을 회차가 없다고 바로 합본 저장하지 않음 (순서대로 받기는 downloader에서 마지막 회차를 다시 열어 다음화를 찾음)
+    if (pendingCount === 0) scheduleMergeCheck(300);
     return pendingCount;
 };
 

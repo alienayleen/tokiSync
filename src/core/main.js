@@ -367,10 +367,11 @@ export async function main() {
             return `${uniq[uniq.length - 1]}-${uniq[0]}`;
         },
         // ── [v1.27.0] 순서대로 받기 (1화부터 다음화를 따라가며) ─────
-        resolveChainStart: async () => {
+        resolveChainStart: async (wantedNum = null) => {
             const parser = await ParserFactory.getParser();
             if (!parser) throw new Error('파서를 찾을 수 없습니다.');
             const list = await parser.getListItems({ allPages: false });
+            const want = parseInt(wantedNum, 10) > 0 ? parseInt(wantedNum, 10) : null;
             // 뷰어(회차) 페이지에서 실행한 경우: 현재 화부터
             if (!list || list.length === 0) {
                 const meta = parser.getViewerMetadata ? parser.getViewerMetadata(document) : {};
@@ -381,6 +382,33 @@ export async function main() {
                 .filter(p => p.src);
             // 목록 첫 페이지는 보통 최신 회차를 보여 주므로 가장 큰 번호를 "목록상 마지막 화"로 기억 (마지막 화 오판 방지)
             const knownMaxNum = parsed.reduce((mx, p) => (p.n > mx ? p.n : mx), 0) || null;
+
+            // [v1.27.0] 지정한 회차부터: 지금 목록 → 전체 회차 목록(다른 페이지 포함) → 뷰어 회차 선택 목록 순으로 주소 찾기
+            if (want) {
+                const inPage = parsed.find(p => p.n === want);
+                if (inPage) return { url: inPage.src, num: want, title: inPage.title, source: 'list', knownMaxNum };
+                try {
+                    const all = await parser.getListItems({ allPages: true });
+                    const allParsed = (all || []).map(li => parser.parseListItem(li.element || li)).map(p => ({ ...p, n: parseInt(p.num, 10) })).filter(p => p.src);
+                    const hit = allParsed.find(p => p.n === want);
+                    const allMax = allParsed.reduce((mx, p) => (p.n > mx ? p.n : mx), 0) || knownMaxNum;
+                    if (hit) return { url: hit.src, num: want, title: hit.title, source: 'allPages', knownMaxNum: allMax };
+                } catch (e) {
+                    console.warn('[TokiSync] 전체 회차 목록 탐색 실패:', e);
+                }
+                try {
+                    if (typeof parser._collectViaViewerDropdown === 'function') {
+                        const dd = await parser._collectViaViewerDropdown(list);
+                        const dp = (dd || []).map(li => parser.parseListItem(li)).map(p => ({ ...p, n: parseInt(p.num, 10) })).filter(p => p.src);
+                        const hit = dp.find(p => p.n === want);
+                        if (hit) return { url: hit.src, num: want, title: hit.title, source: 'dropdown', knownMaxNum };
+                    }
+                } catch (e) {
+                    console.warn('[TokiSync] 회차 드롭다운 탐색 실패:', e);
+                }
+                throw new Error(`${want}화 주소를 목록에서 찾지 못했습니다. ${want}화 페이지를 직접 연 다음, 시작 회차 칸을 비우고 버튼을 누르면 그 화부터 시작합니다.`);
+            }
+
             const one = parsed.find(p => p.n === 1);
             if (one) return { url: one.src, num: 1, title: one.title, source: 'list', knownMaxNum };
             // 목록에 1화가 없으면: "첫화/첫회/1화" 버튼 → 뷰어 회차 선택 드롭다운 → 목록의 가장 앞 회차 순으로 시도

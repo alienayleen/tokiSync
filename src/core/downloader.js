@@ -16,7 +16,8 @@ import { fetchNovelText, fetchComicImages, closeActiveWorker, initBatchWorkerCon
 import { setQueuePaused, getQueuePaused, addEpisodesToQueue, initQueueScheduler, runSchedulerOnce, activeWorkers, WORKER_STAGE, updateQueueItem, getQueue, getQueueItemId, removeQueueItem, removeCompletedAndFailedItems, TAB_ID, getMaxWorkers, getOrphanItems, reclaimOrphanItems, isTabAlive } from './queue.js';
 import { createMergeSession, resumeMergeSession, getMergeSessions } from './merge-session.js';
 import { getEffectiveMaxWorkers, clearPacingCooldown, getPacingWait } from './pacing.js';
-import { createChain, getChains, reopenStalledChain } from './chain.js';
+import { createChain, getChains, reopenStalledChain, reopenChainFromLast } from './chain.js';
+import { stripSiteBrand } from './title-clean.js';
 
 async function shouldSkipEpisode({
     numStr,
@@ -379,9 +380,9 @@ export async function tokiDownload(rangeSpec, policy = 'zipOfCbzs', forceOverwri
         // Determine Root Folder Name & Series Title
         const explicitSeriesTitle = (parser.getSeriesTitle() || '').trim();
         const rootFolder = parser.getFormattedTitle(seriesId, first.title, last.title, getCommonPrefix);
-        const seriesTitle = (explicitSeriesTitle || rootFolder.replace(/^\[[a-zA-Z0-9_\-]+\]\s*/, ''))
+        const seriesTitle = stripSiteBrand((explicitSeriesTitle || rootFolder.replace(/^\[[a-zA-Z0-9_\-]+\]\s*/, ''))
             .replace(/^Unknown\s*Series$/i, '')
-            .trim() || 'UnknownSeries';
+            .trim()) || 'UnknownSeries';
         const listPrefixTitle = (list.length > 1) ? getCommonPrefix(first.title, last.title) : "";
 
         // [v1.24.0] 수집 시점의 각 챕터별 원본 상세 제목 매핑 객체 구축
@@ -782,6 +783,12 @@ export async function resumeQueuedWork(options = {}) {
     const stalled = getChains().filter(c => c.status === 'stalled'
         && (options.sessionId ? c.mergeSessionId === options.sessionId : (options.chainId ? c.id === options.chainId : true)));
     stalled.forEach(c => { if (reopenStalledChain(c.id)) count++; });
+    // [v1.27.0] 합본 세션을 이어받았는데 받을 회차가 남지 않은 순서대로 받기는 마지막 회차부터 다시 열어 다음화를 확인
+    //           (이어받기를 누르자마자 합본이 저장되던 문제 방지)
+    if (options.sessionId) {
+        getChains().filter(c => c.mergeSessionId === options.sessionId && c.status !== 'stalled')
+            .forEach(c => { if (reopenChainFromLast(c.id)) count++; });
+    }
 
     startSilentAudio();
     const targets = getQueue()
@@ -833,10 +840,10 @@ export async function startChainDownload(options = {}) {
     let viewerMeta = null;
     try { viewerMeta = parser.getViewerMetadata ? parser.getViewerMetadata(document) : null; } catch (e) {}
     const explicitSeriesTitle = (parser.getSeriesTitle() || '').trim();
-    const seriesTitle = (explicitSeriesTitle || seriesTitleHint || (viewerMeta && viewerMeta.seriesTitle) || '')
+    const seriesTitle = stripSiteBrand((explicitSeriesTitle || seriesTitleHint || (viewerMeta && viewerMeta.seriesTitle) || '')
         .replace(/^\[[^\]]+\]\s*/, '')
         .replace(/^Unknown\s*Series$/i, '')
-        .trim() || 'UnknownSeries';
+        .trim()) || 'UnknownSeries';
 
     // 같은 작품의 연속 받기가 이미 진행 중이면 중복 시작 차단
     const runningChain = getChains().find(c => c.seriesTitle === seriesTitle && c.status === 'running'
