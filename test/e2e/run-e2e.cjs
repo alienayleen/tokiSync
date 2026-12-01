@@ -39,7 +39,7 @@ async function waitFor(fn, timeoutMs, label) {
 }
 
 (async () => {
-    const site = await createMockSite({ total: 3, ...(baseScenario === 'captcha' ? { captchaEp: 1 } : {}), ...(baseScenario === 'captcha-stuck' ? { captchaEp: 1, captchaStuck: true } : {}), ...(baseScenario === 'chain-captcha' ? { customCaptchaEp: 2 } : {}), ...(baseScenario === 'chain-stall' ? { missingNextOnceEp: 2 } : {}) });
+    const site = await createMockSite({ total: 3, ...(baseScenario === 'captcha' ? { captchaEp: 1 } : {}), ...(baseScenario === 'captcha-stuck' ? { captchaEp: 1, captchaStuck: true } : {}), ...(baseScenario === 'chain-captcha' ? { customCaptchaEp: 2 } : {}), ...(baseScenario === 'chain-stall' ? { missingNextOnceEp: 2 } : {}), ...(baseScenario === 'generic-chain' ? { genericTitles: true } : {}) });
     const browser = await chromium.launch();
     const context = await browser.newContext({ acceptDownloads: true });
     // Tampermonkey처럼 http(s) 문서마다 1회 주입 (about:blank 대시보드 창에는 주입하지 않음)
@@ -130,6 +130,19 @@ async function waitFor(fn, timeoutMs, label) {
             await dash.click('#toki-btn-down-range');
             await waitFor(() => page.evaluate(() => GM_getValue('TOKI_QUEUE_PAUSED', false)), 120000, '캡차 지속 시 일시 정지');
             await waitFor(() => logs.some(l => l.includes('DIALOG') && l.includes('보안 확인')), 10000, '캡차 알림 표시');
+            result.ok = true;
+        } else if (baseScenario === 'generic-chain') {
+            // 회차 제목이 전부 "웹툰 미리보기"인 작품: 합본 목차가 "1화, 2화, 3화"여야 함
+            await page.evaluate((novel) => { if (novel) { GM_setValue('TOKI_NOVEL_MODE', 'singleVolume'); GM_setValue('TOKI_NOVEL_FORMAT', 'txt'); } else { GM_setValue('TOKI_DOWNLOAD_POLICY', 'zipOfCbzs'); } }, IS_NOVEL);
+            const dash = await openDashboard();
+            await dash.click('#toki-btn-chain-start');
+            await waitFor(async () => (await savedFiles()).some(n => /\((1-3화)\)\.(zip|txt|epub)$/.test(n)), 200000, '합본 저장');
+            await sleep(800);
+            const name = (await savedFiles()).find(n => /\.txt$/.test(n));
+            const text = name ? await page.evaluate((n) => GM_getValue(`__E2E_TEXT_${n}`, ''), name) : '';
+            const heads = text.match(/^=== .* ===$/gm) || [];
+            result.txtHeads = heads;
+            if (IS_NOVEL && heads.join('|') !== '=== 1화 ===|=== 2화 ===|=== 3화 ===') throw new Error(`목차 제목이 1화/2화/3화가 아님: ${heads.join(' / ')}`);
             result.ok = true;
         } else if (baseScenario === 'chain-from') {
             // 지정한 회차(2화)부터 다음화로 끝까지 → (2-3화) 합본

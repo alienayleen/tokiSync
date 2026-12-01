@@ -8,7 +8,7 @@ import { getOrphanItems, reclaimOrphanItems, runSchedulerOnce, updateQueueItem, 
 import { reportBlockSignal, reportPacingSuccess, getPacingState, getPacingWait, resetPacing, getEffectiveMaxWorkers, getEpisodeGapMs } from './pacing.js';
 import { createChain, continueChain, getChain } from './chain.js';
 import { findNextEpisodeUrl } from './worker-extractor.js';
-import { stripSiteBrand, stripSiteBrandFromFilename } from './title-clean.js';
+import { stripSiteBrand, stripSiteBrandFromFilename, cleanEpisodeTitle } from './title-clean.js';
 import { createMergeSession, storeMergeEpisode, finalizeMergeSession, checkMergeSessions, getMergeSession, MERGE_STATUS } from './merge-session.js';
 import { _resetMergeStoreForTest } from './merge-store.js';
 
@@ -1994,6 +1994,24 @@ test('[v1.27.0] stripSiteBrand()는 제목·파일명에서 사이트 이름(번
     }
     const fn = stripSiteBrandFromFilename('전지적 독자 시점 - 뉴토끼469 (1-3화).epub');
     if (fn !== '전지적 독자 시점 (1-3화).epub') throw new Error(`파일명 정리 실패: ${fn}`);
+});
+
+test('[v1.27.0] cleanEpisodeTitle()은 "웹툰 미리보기"·분류명·빈 제목·작품명뿐인 제목을 "○화"로 바꾸고 실제 제목은 유지해야 합니다.', () => {
+    const cases = [
+        [['뉴토끼 - 웹툰 미리보기', '3'], '3화'],
+        [['웹툰 미리보기', '0012'], '12화'],
+        [['소설', '5'], '5화'],
+        [['커튼콜', '7', '커튼콜'], '7화'],
+        [['', '9'], '9화'],
+        [['UnknownEpisode', '10'], '10화'],
+        [['커튼콜 7화', '7', '커튼콜'], '커튼콜 7화'],
+        [['[북토끼] 커튼콜 8화 - 새로운 시작', '8', '커튼콜'], '커튼콜 8화 - 새로운 시작'],
+        [['토끼의 꿈', '11'], '토끼의 꿈']
+    ];
+    for (const [args, expected] of cases) {
+        const got = cleanEpisodeTitle(...args);
+        if (got !== expected) throw new Error(`${JSON.stringify(args)} → "${got}" (기대: "${expected}")`);
+    }
 });
 
 // 테스트 기동

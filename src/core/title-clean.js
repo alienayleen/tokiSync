@@ -76,3 +76,33 @@ export function stripSiteBrandFromMeta(metadata = {}) {
     });
     return out;
 }
+
+// 실제 회차 제목이 아닌 사이트 꾸밈말·분류명 (이것들로만 이루어진 제목은 "○화"로 바꿈)
+const GENERIC_WORD = /^(?:웹툰|웹소설|소설|만화|일본만화|성인웹툰|일반웹툰|완결웹툰|완결|연재|미리보기|무료|최신|사이트|바로가기|홈|unknown|unknownepisode|unknownseries|untitled|episode|제목없음|없음)$/i;
+
+/**
+ * 회차 제목이 실제 제목이 아닌지 판별 ("웹툰 미리보기", "소설", 빈 값, 작품명만 있는 경우 등)
+ * @param {string} title 사이트 이름을 지운 뒤의 제목
+ * @param {string} [seriesTitle] 작품명 (제목이 작품명과 같으면 회차 제목이 아님)
+ */
+export function isGenericEpisodeTitle(title, seriesTitle = '') {
+    const s = stripSiteBrand(String(title || '')).trim();
+    if (!s) return true;
+    const norm = (x) => String(x || '').replace(/\s+/g, '').toLowerCase();
+    if (seriesTitle && norm(s) === norm(stripSiteBrand(seriesTitle))) return true;
+    const tokens = s.split(/[\s\-|:·~/\[\]()]+/).filter(Boolean);
+    return tokens.length > 0 && tokens.every(tok => GENERIC_WORD.test(tok));
+}
+
+/**
+ * 목차·파일명에 쓸 회차 제목: 사이트 이름을 지우고, 실제 제목이 아니면 "○화"로 바꿈
+ * @param {string} title 원래 회차 제목
+ * @param {string|number} num 회차 번호 (앞자리 0 제거)
+ * @param {string} [seriesTitle] 작품명
+ */
+export function cleanEpisodeTitle(title, num, seriesTitle = '') {
+    const s = stripSiteBrand(String(title || '')).trim();
+    if (!isGenericEpisodeTitle(s, seriesTitle)) return s;
+    const n = parseInt(String(num || '').replace(/_.*/, ''), 10);
+    return Number.isFinite(n) && n > 0 ? `${n}화` : (s || String(title || '').trim());
+}
