@@ -253,6 +253,8 @@ var epub = __webpack_require__(523);
 var txt = __webpack_require__(409);
 // EXTERNAL MODULE: ./src/core/utils.js
 var utils = __webpack_require__(924);
+// EXTERNAL MODULE: ./src/core/title-clean.js
+var title_clean = __webpack_require__(781);
 ;// ./src/core/merge-session.js
 /**
  * tokiSync v1.27.0 - Merge Session
@@ -266,6 +268,7 @@ var utils = __webpack_require__(924);
  * - 'novelVolume': 소설 본문을 모아 EPUB/TXT 한 권으로 저장
  * - 'zipOfFiles' : 회차별 CBZ(또는 EPUB/TXT) 파일을 ZIP으로 묶어 저장 (partSize 회차마다 분할, 0이면 분할 없음)
  */
+
 
 
 
@@ -340,9 +343,9 @@ const numValue = (num) => {
     return parseInt(m[1], 10) + (m[2] ? parseInt(m[2], 10) / 1000 : 0);
 };
 
-const cleanTitle = (session) => (session.seriesTitle || session.rootFolder || 'TokiSync')
+const cleanTitle = (session) => (0,title_clean/* stripSiteBrand */.dl)((session.seriesTitle || session.rootFolder || 'TokiSync')
     .replace(/^\[[^\]]+\]\s*/, '')
-    .replace(/^Unknown\s*Series$/i, '')
+    .replace(/^Unknown\s*Series$/i, ''))
     .replace(/[<>:"/\\|?*]/g, '')
     .trim() || 'TokiSync';
 
@@ -421,7 +424,8 @@ const storeMergeEpisode = async (queueItem, record) => {
     if (!getMergeSession(sessionId)) throw new Error('합본 세션을 찾을 수 없습니다 (폐기되었을 수 있음).');
     await saveEpisodeData(makeMergeKey(sessionId, queueItem.id), record);
     patchSession(sessionId, (s) => ({
-        storedIds: s.storedIds.includes(queueItem.id) ? s.storedIds : [...s.storedIds, queueItem.id]
+        storedIds: s.storedIds.includes(queueItem.id) ? s.storedIds : [...s.storedIds, queueItem.id],
+        lastStoredAt: Date.now()
     }));
 };
 
@@ -473,8 +477,14 @@ const checkMergeSessions = async () => {
             patchSession(session.id, { status: MERGE_STATUS.ATTENTION });
             continue;
         }
-        if (prog.failed === 0 && prog.stored === prog.total) {
+        // [v1.27.0 수정] 이어받기 직후 새로 받은 회차가 하나도 없는데 저장되어 "갑자기 다운로드"되던 문제 방지:
+        //   이어받은 뒤 실제로 회차를 받아 보관한 경우에만 자동 합본 저장 (그 외에는 "지금 합본 저장"으로 직접 저장)
+        const resumedWithoutProgress = session.resumedAt && !(session.lastStoredAt > session.resumedAt);
+        if (prog.failed === 0 && prog.stored === prog.total && !resumedWithoutProgress) {
             await finalizeMergeSession(session.id);
+        } else if (prog.failed === 0 && prog.stored === prog.total) {
+            patchSession(session.id, { status: MERGE_STATUS.ATTENTION });
+            logger.logger.info(`ℹ️ [합본] ${session.displayTitle}: 이어받았지만 새로 받을 회차가 없습니다. 합본 파일이 필요하면 "지금 합본 저장"을 눌러 주세요.`, 'Merge');
         } else {
             patchSession(session.id, { status: MERGE_STATUS.ATTENTION });
             logger.logger.warn(`⚠️ [합본] ${session.displayTitle}: ${prog.stored}/${prog.total}화 보관, ${prog.failed}화 실패/중단. 대시보드에서 "실패 회차 재시도" 또는 "지금 합본 저장"을 선택하세요.`, 'Merge');
@@ -574,9 +584,9 @@ const finalizeMergeSession = async (sessionId, options = {}) => {
         if (session.kind === 'novelVolume') {
             const isTxt = session.novelFormat === 'txt';
             const builder = isTxt ? new txt/* TxtBuilder */.I() : new epub/* EpubBuilder */.s();
-            records.forEach(({ item, rec }) => builder.addChapter(rec.title || item.title, (rec.text || '').trim()));
+            records.forEach(({ item, rec }) => builder.addChapter((0,title_clean/* stripSiteBrand */.dl)(rec.title || item.title) || (rec.title || item.title), (rec.text || '').trim()));
             logger.logger.info(`📚 [합본] ${session.displayTitle} 단행본 조립 중... (${records.length}화)`, 'Merge');
-            const built = await builder.build({ series: session.seriesTitle, title: session.displayTitle, writer: session.siteName });
+            const built = await builder.build({ series: cleanTitle(session), title: (0,title_clean/* stripSiteBrand */.dl)(session.displayTitle || '') || cleanTitle(session), writer: (0,title_clean/* stripSiteBrand */.dl)((session.template && session.template.seriesMetadata && session.template.seriesMetadata.author) || ''), author: (0,title_clean/* stripSiteBrand */.dl)((session.template && session.template.seriesMetadata && session.template.seriesMetadata.author) || '') || undefined });
             const blob = built && typeof built.generateAsync === 'function' ? await built.generateAsync({ type: 'blob' }) : built;
             const fileName = `${baseName}${range ? ` (${range})` : ''}${partialMark}`;
             await (0,utils/* saveFile */.OJ)(blob, fileName, saveType, isTxt ? 'txt' : 'epub', meta);
@@ -590,7 +600,7 @@ const finalizeMergeSession = async (sessionId, options = {}) => {
                 const zip = new JSZip();
                 const usedNames = new Set();
                 for (const { item, rec } of chunk) {
-                    let name = rec.filename || `${item.num} - ${item.title}.cbz`;
+                    let name = (0,title_clean/* stripSiteBrandFromFilename */.qt)(rec.filename || `${item.num} - ${item.title}.cbz`);
                     if (usedNames.has(name)) name = name.replace(/(\.[^.]+)$/, `_${item.id}$1`);
                     usedNames.add(name);
                     const data = (rec.blob && typeof rec.blob.arrayBuffer === 'function') ? await rec.blob.arrayBuffer() : rec.blob;
@@ -699,7 +709,9 @@ const resumeMergeSession = async (sessionId, options = {}) => {
     });
     const pendingCount = session.items.length - verifiedStored.length;
     logger.logger.info(`▶️ [합본] ${session.displayTitle} 이어받기: ${verifiedStored.length}화 보관됨, ${pendingCount}화 수집 예정`, 'Merge');
-    if (pendingCount === 0) scheduleMergeCheck(200);
+    patchSession(sessionId, { resumedAt: Date.now() });
+    // [v1.27.0 수정] 받을 회차가 없다고 바로 합본 저장하지 않음 (순서대로 받기는 downloader에서 마지막 회차를 다시 열어 다음화를 찾음)
+    if (pendingCount === 0) scheduleMergeCheck(300);
     return pendingCount;
 };
 
@@ -2649,6 +2661,7 @@ async function checkSingleHistoryDirect(folderId, episodeNumStr) {
 /* harmony export */   I: function() { return /* binding */ TxtBuilder; }
 /* harmony export */ });
 /* harmony import */ var _EventBus_js__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(31);
+/* harmony import */ var _title_clean_js__WEBPACK_IMPORTED_MODULE_1__ = __webpack_require__(781);
 /**
  * 소설 본문의 HTML 태그를 제거하고 가독성 좋게 줄바꿈을 문단 단위로 정제하는 함수
  */
@@ -2684,17 +2697,22 @@ function cleanNovelParagraphs(html) {
 
 
 
+
 class TxtBuilder {
     constructor() {
         this.content = "";
     }
 
     addChapter(title, textContent) {
+        // [v1.27.0] 소목차 제목("=== 제목 ===")과 본문 머리글에서 사이트 이름 제거
+        title = (0,_title_clean_js__WEBPACK_IMPORTED_MODULE_1__/* .stripSiteBrand */ .dl)(title) || title;
+        textContent = (0,_title_clean_js__WEBPACK_IMPORTED_MODULE_1__/* .stripSiteBrandFromBodyHead */ .$b)(textContent || '');
         this.content += `\n\n=== ${title} ===\n\n`;
         this.content += cleanNovelParagraphs(textContent);
     }
 
     async build(metadata = {}) {
+        metadata = (0,_title_clean_js__WEBPACK_IMPORTED_MODULE_1__/* .stripSiteBrandFromMeta */ .gA)(metadata);
         try {
             // Return an object that duck-types JSZip's generateAsync
             return {
@@ -2723,6 +2741,8 @@ class TxtBuilder {
 /* harmony export */ __webpack_require__.d(__webpack_exports__, {
 /* harmony export */   $: function() { return /* binding */ CbzBuilder; }
 /* harmony export */ });
+/* harmony import */ var _title_clean_js__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(781);
+
 
 class CbzBuilder {
     constructor() {
@@ -2731,10 +2751,12 @@ class CbzBuilder {
 
     addChapter(title, images) {
         // images: array of { blob, ext }
-        this.chapters.push({ title, images });
+        // [v1.27.0] 제목에서 사이트 이름 제거
+        this.chapters.push({ title: (0,_title_clean_js__WEBPACK_IMPORTED_MODULE_0__/* .stripSiteBrand */ .dl)(title) || title, images });
     }
 
     async build(metadata = {}) {
+        metadata = (0,_title_clean_js__WEBPACK_IMPORTED_MODULE_0__/* .stripSiteBrandFromMeta */ .gA)(metadata);
         try {
             const zip = new JSZip();
             
@@ -2975,7 +2997,10 @@ class BaseParser {
 
 // EXTERNAL MODULE: ./src/core/utils.js
 var utils = __webpack_require__(924);
+// EXTERNAL MODULE: ./src/core/title-clean.js
+var title_clean = __webpack_require__(781);
 ;// ./src/core/parsers/GenericParser.js
+
 
 
 
@@ -4188,6 +4213,7 @@ class GenericParser extends BaseParser {
 
         // 앞쪽의 불필요한 UP / NEW 배지 텍스트 제거
         title = title.replace(/^(UP|NEW)\s+/i, '').trim();
+        title = (0,title_clean/* stripSiteBrand */.dl)(title) || title; // [v1.27.0] 회차 제목의 사이트 이름 제거
 
         // 번호 셀렉터 매칭 실패 시 행 내부의 순수 숫자 배지(.wr-num, span, td 등) 자동 탐색
         if (!numRaw && el && typeof el.querySelectorAll === 'function') {
@@ -4420,7 +4446,8 @@ class GenericParser extends BaseParser {
         if (/웹툰\s*미리보기|최신\s*웹툰|무료\s*웹툰|팝업레이어|로그인\s*하러/i.test(cleaned)) {
             return null;
         }
-        return cleaned;
+        // [v1.27.0] "뉴토끼469", "[북토끼]", "| newtoki" 등 사이트 이름 제거
+        return (0,title_clean/* stripSiteBrand */.dl)(cleaned) || null;
     }
 
     getSeriesTitle() {
@@ -4479,6 +4506,7 @@ class GenericParser extends BaseParser {
             viewerCfg.episodeTitle || ['h1.ne-h1', '.vw-head-title', '.view-title', 'main h1', 'h1'],
             true
         ) || (viewerDocument?.title ? this._cleanSeriesTitleText(viewerDocument.title) : null) || "UnknownEpisode";
+        episodeTitle = (0,title_clean/* stripSiteBrand */.dl)(episodeTitle) || episodeTitle; // [v1.27.0] 사이트 이름 제거
 
         let episodeNum = this._extractValue(
             viewerDocument,
@@ -4507,6 +4535,7 @@ class GenericParser extends BaseParser {
 /***/ (function(__unused_webpack___webpack_module__, __webpack_exports__, __webpack_require__) {
 
 /* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   $d: function() { return /* binding */ reopenChainFromLast; },
 /* harmony export */   Ey: function() { return /* binding */ finishChainManually; },
 /* harmony export */   Kb: function() { return /* binding */ removeChain; },
 /* harmony export */   Tx: function() { return /* binding */ continueChain; },
@@ -4608,6 +4637,7 @@ const createChain = ({ seriesTitle, startUrl, startNum = 1, endNum = null, known
         knownMaxNum: knownMaxNum ? parseInt(knownMaxNum, 10) : null,
         count: 1,
         seen: [normalizeEpisodeUrl(startUrl)],
+        startUrl,
         status: 'running',
         mergeSessionId,
         template,
@@ -4672,6 +4702,41 @@ const reopenStalledChain = (chainId) => {
     patchChain(chainId, { status: 'running', stopReason: '', stalledItem: null });
     _logger_js__WEBPACK_IMPORTED_MODULE_3__.logger.info(`▶️ [연속 받기] ${chain.seriesTitle}: ${it.num}화를 다시 열어 다음화를 찾습니다.`, 'Chain');
     return (0,_queue_js__WEBPACK_IMPORTED_MODULE_0__/* .getQueueItemId */ .G8)(chain.seriesTitle, String(it.num));
+};
+
+/**
+ * [v1.27.0] 이어받기 시 받을 회차가 남아 있지 않은 연속 받기(끝남/진행 중이나 대기열이 빈 상태)를
+ * 마지막으로 받은 회차부터 다시 열어 다음화가 있는지 찾음. "사용자가 여기까지로 끝냈습니다"는 제외.
+ * @returns {string|null} 다시 등록한 큐 아이템 ID
+ */
+const reopenChainFromLast = (chainId) => {
+    const chain = getChain(chainId);
+    if (!chain || chain.status === 'stalled') return null;
+    if (chain.status === 'done' && /사용자가/.test(chain.stopReason || '')) return null;
+    if (chain.mergeSessionId && !(0,_merge_session_js__WEBPACK_IMPORTED_MODULE_1__/* .getMergeSession */ .PE)(chain.mergeSessionId)) {
+        removeChain(chainId);
+        return null;
+    }
+    const active = (0,_queue_js__WEBPACK_IMPORTED_MODULE_0__/* .getQueue */ .IS)().some(q => q.chainId === chainId && (q.status === 'pending' || q.status === 'processing'));
+    if (active) return null;
+    const seq = chain.count;
+    const num = String(chain.startNum + seq - 1);
+    const session = chain.mergeSessionId ? (0,_merge_session_js__WEBPACK_IMPORTED_MODULE_1__/* .getMergeSession */ .PE)(chain.mergeSessionId) : null;
+    const sessItem = session ? (session.items.find(i => i.seq === seq) || session.items[session.items.length - 1]) : null;
+    const url = chain.lastUrl || (sessItem && sessItem.url) || chain.startUrl;
+    if (!url) return null;
+    (0,_queue_js__WEBPACK_IMPORTED_MODULE_0__/* .addEpisodesToQueue */ .id)([{
+        ...chain.template,
+        title: (sessItem && sessItem.title) || `${num}화`,
+        url,
+        episodeNum: (sessItem && sessItem.num) || num,
+        chainId: chain.id,
+        chainSeq: seq,
+        mergeSessionId: chain.mergeSessionId
+    }], chain.seriesTitle, { mergeSessionId: chain.mergeSessionId });
+    patchChain(chainId, { status: 'running', stopReason: '' });
+    _logger_js__WEBPACK_IMPORTED_MODULE_3__.logger.info(`▶️ [연속 받기] ${chain.seriesTitle}: 마지막으로 받은 ${(sessItem && sessItem.num) || num}화를 다시 열어 다음화가 있는지 확인합니다.`, 'Chain');
+    return (0,_queue_js__WEBPACK_IMPORTED_MODULE_0__/* .getQueueItemId */ .G8)(chain.seriesTitle, String((sessItem && sessItem.num) || num));
 };
 
 /** 연속 받기를 여기서 끝내기 (사용자 선택) */
@@ -5153,6 +5218,9 @@ async function getMergeIndexFragment(sourceId) {
 /* harmony export */ __webpack_require__.d(__webpack_exports__, {
 /* harmony export */   s: function() { return /* binding */ EpubBuilder; }
 /* harmony export */ });
+/* harmony import */ var _title_clean_js__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(781);
+
+
 function escapeXml(unsafe) {
     if (typeof unsafe !== 'string') return '';
     return unsafe.replace(/[<>&'"]/g, function (c) {
@@ -5173,6 +5241,9 @@ class EpubBuilder {
     }
 
     addChapter(title, textContent) {
+        // [v1.27.0] 목차(소목차) 제목과 본문 머리글에서 사이트 이름 제거
+        title = (0,_title_clean_js__WEBPACK_IMPORTED_MODULE_0__/* .stripSiteBrand */ .dl)(title) || title;
+        textContent = (0,_title_clean_js__WEBPACK_IMPORTED_MODULE_0__/* .stripSiteBrandFromBodyHead */ .$b)(textContent || '');
         // Simple text to HTML conversion
         // Splits by newlines and wraps in <p>
         const htmlContent = textContent
@@ -5186,6 +5257,7 @@ class EpubBuilder {
     }
 
     async build(metadata = {}) {
+        metadata = (0,_title_clean_js__WEBPACK_IMPORTED_MODULE_0__/* .stripSiteBrandFromMeta */ .gA)(metadata);
         try {
             const zip = new JSZip();
             const title = escapeXml(metadata.title || "Unknown Title");
@@ -5891,11 +5963,13 @@ const logger = {
 /* harmony import */ var _utils_js__WEBPACK_IMPORTED_MODULE_9__ = __webpack_require__(924);
 /* harmony import */ var _merge_session_js__WEBPACK_IMPORTED_MODULE_10__ = __webpack_require__(7);
 /* harmony import */ var _chain_js__WEBPACK_IMPORTED_MODULE_11__ = __webpack_require__(460);
-/* harmony import */ var _pacing_js__WEBPACK_IMPORTED_MODULE_12__ = __webpack_require__(665);
+/* harmony import */ var _title_clean_js__WEBPACK_IMPORTED_MODULE_12__ = __webpack_require__(781);
+/* harmony import */ var _pacing_js__WEBPACK_IMPORTED_MODULE_13__ = __webpack_require__(665);
 /**
  * tokiSync - Unified Worker Controller
  * Manages single popup lifecycle and IPC routing for sequential download mode.
  */
+
 
 
 
@@ -6080,7 +6154,7 @@ async function fetchMediaViaWorkerSingleAttempt(episodeUrl, targetType = 'novel'
             // 2. CAPTCHA detected ➡️ Extend timeout to 5 minutes
             if (type === 'CAPTCHA_DETECTED') {
                 console.warn('[WorkerController] ⚠️ 캡차/CF 감지 ➡️ 타임아웃 5분으로 확장');
-                (0,_pacing_js__WEBPACK_IMPORTED_MODULE_12__/* .reportBlockSignal */ .ay)('캡차(보안 확인) 화면 감지');
+                (0,_pacing_js__WEBPACK_IMPORTED_MODULE_13__/* .reportBlockSignal */ .ay)('캡차(보안 확인) 화면 감지');
                 if (timeoutId) {
                     clearTimeout(timeoutId);
                     timeoutId = setTimeout(() => {
@@ -6445,7 +6519,7 @@ function initBatchWorkerController() {
         //           가능하면 같은 수집 창에서 "다음화"로 넘어가 이어 받습니다(창을 닫았다 여는 대신).
         let reuseNext = null;
         if (item.chainId) {
-            const pageTitle = (payload.pageEpisodeTitle || '').trim();
+            const pageTitle = (0,_title_clean_js__WEBPACK_IMPORTED_MODULE_12__/* .stripSiteBrand */ .dl)((payload.pageEpisodeTitle || '').trim());
             if (pageTitle && pageTitle !== 'UnknownEpisode') {
                 item.episodeTitle = pageTitle;
                 (0,_queue_js__WEBPACK_IMPORTED_MODULE_2__/* .updateQueueItem */ .Gg)(matchedId, { episodeTitle: pageTitle });
@@ -6559,7 +6633,8 @@ function initBatchWorkerController() {
                         series: title || rootFolder,
                         title: episodeTitle,
                         number: episodeNum,
-                        writer: siteName
+                        writer: (0,_title_clean_js__WEBPACK_IMPORTED_MODULE_12__/* .stripSiteBrand */ .dl)(item.seriesMetadata?.author || ''), // [v1.27.0] 저자란에 사이트/규칙 이름 대신 작가명(없으면 빈칸)
+                        author: (0,_title_clean_js__WEBPACK_IMPORTED_MODULE_12__/* .stripSiteBrand */ .dl)(item.seriesMetadata?.author || '') || undefined
                     });
                     blob = await innerZip.generateAsync({ type: "blob" });
                 } else {
@@ -6588,7 +6663,8 @@ function initBatchWorkerController() {
                         series: title || rootFolder,
                         title: episodeTitle,
                         number: episodeNum,
-                        writer: siteName
+                        writer: (0,_title_clean_js__WEBPACK_IMPORTED_MODULE_12__/* .stripSiteBrand */ .dl)(item.seriesMetadata?.author || ''), // [v1.27.0] 저자란에 사이트/규칙 이름 대신 작가명(없으면 빈칸)
+                        author: (0,_title_clean_js__WEBPACK_IMPORTED_MODULE_12__/* .stripSiteBrand */ .dl)(item.seriesMetadata?.author || '') || undefined
                     });
                     blob = await innerZip.generateAsync({ type: "blob" });
                 }
@@ -6612,8 +6688,8 @@ function initBatchWorkerController() {
                     // local / native: 사용자 설정 localNameTemplate 동적 파싱 적용 + 작품명(문서 이름) 자동 포함 보장
                     const template = (0,_config_js__WEBPACK_IMPORTED_MODULE_4__/* .getConfig */ .zj)().localNameTemplate || "{number:4} - {title}";
                     const rawSeriesCandidate = item.seriesMetadata?.originalSeriesTitle || title || rootFolder || '';
-                    const cleanSeries = rawSeriesCandidate.replace(/^\[[^\]]+\]\s*/, '').replace(/^Unknown\s*Series$/i, '').trim();
-                    const rawEpTitle = (episodeTitle || '').trim();
+                    const cleanSeries = (0,_title_clean_js__WEBPACK_IMPORTED_MODULE_12__/* .stripSiteBrand */ .dl)(rawSeriesCandidate.replace(/^\[[^\]]+\]\s*/, '').replace(/^Unknown\s*Series$/i, '').trim());
+                    const rawEpTitle = (0,_title_clean_js__WEBPACK_IMPORTED_MODULE_12__/* .stripSiteBrand */ .dl)((episodeTitle || '').trim()) || (episodeTitle || '').trim();
                     const hasSeriesInTitle = !cleanSeries || rawEpTitle.includes(cleanSeries);
                     const effectiveEpTitle = (!template.includes('{series}') && !hasSeriesInTitle)
                         ? `${cleanSeries} ${rawEpTitle}`.trim()
@@ -6631,6 +6707,8 @@ function initBatchWorkerController() {
                     }
                 }
 
+                // [v1.27.0] 최종 파일명에서도 사이트 이름 제거 (템플릿·이전 데이터에 섞여 들어온 경우 대비)
+                fullFilename = (0,_title_clean_js__WEBPACK_IMPORTED_MODULE_12__/* .stripSiteBrandFromFilename */ .qt)(fullFilename) || fullFilename;
                 console.log(`[WorkerController] [배치 저장] 파일 조립 완료 (정책: ${destination}). 전송 시작: ${fullFilename}.${extension}`);
             
                 const isLocal = (destination === 'local' || destination === 'native');
@@ -6684,7 +6762,7 @@ function initBatchWorkerController() {
             _queue_js__WEBPACK_IMPORTED_MODULE_2__/* ._activeProcessing */ .xx.delete(matchedId);
             console.log(`[WorkerController] 🎉 [배치] 업로드 및 완료 처리 성공 (ID: ${matchedId})`);
             if (item.mergeSessionId) (0,_merge_session_js__WEBPACK_IMPORTED_MODULE_10__/* .scheduleMergeCheck */ .Mt)();
-            try { (0,_pacing_js__WEBPACK_IMPORTED_MODULE_12__/* .reportPacingSuccess */ .kU)(); } catch (e) {}
+            try { (0,_pacing_js__WEBPACK_IMPORTED_MODULE_13__/* .reportPacingSuccess */ .kU)(); } catch (e) {}
 
         } catch (uploadErr) {
             _queue_js__WEBPACK_IMPORTED_MODULE_2__/* ._activeProcessing */ .xx.delete(matchedId);
@@ -6915,7 +6993,7 @@ function initBatchWorkerController() {
                 console.warn(`[WorkerController] ⚠️ [배치] WAF 캡차 차단막 감지 (ID: ${matchedId})`);
                 // [v1.27.0] 다른 수집 창이 계속 요청하지 않도록 대기열 전체 쿨다운 + 일시 정지
                 //           (수집 창은 닫지 않음: 사용자가 그 창에서 보안 확인을 마친 뒤 "재개"를 누르면 같은 창에서 이어 받음)
-                (0,_pacing_js__WEBPACK_IMPORTED_MODULE_12__/* .reportBlockSignal */ .ay)('캡차(보안 확인) 화면 감지');
+                (0,_pacing_js__WEBPACK_IMPORTED_MODULE_13__/* .reportBlockSignal */ .ay)('캡차(보안 확인) 화면 감지');
                 // 클라우드플레어 "잠시만 기다리세요" 화면은 대부분 몇 초 안에 자동 통과되므로 바로 멈추지 않고,
                 // 60초가 지나도 남아 있으면 배치 감시 루프에서 일시 정지 + 알림 (captchaSince 기록)
                 const queue = (0,_queue_js__WEBPACK_IMPORTED_MODULE_2__/* .getQueue */ .IS)();
@@ -9348,11 +9426,12 @@ class MenuModal {
                             <label class="toki-label">순서대로 끝까지 받기 (권장: 전체 다운로드)</label>
                             <div class="toki-btn-group-row" style="gap: 8px;">
                                 <button class="toki-btn-action toki-btn-sm toki-flex-1" id="toki-btn-chain-start">
-                                    <span>🔗 1화부터 다음화로 끝까지 받기</span>
+                                    <span>🔗 다음화로 끝까지 받기</span>
                                 </button>
+                                <input type="number" id="toki-chain-start" class="toki-input" min="1" placeholder="시작 회차(비우면 1화)" style="max-width: 150px;">
                                 <input type="number" id="toki-chain-end" class="toki-input" min="1" placeholder="끝 회차(선택)" style="max-width: 130px;">
                             </div>
-                            <div class="toki-text-xs toki-mt-8 toki-ml-4">1화를 열어 받은 뒤 같은 창에서 "다음화"를 눌러 넘어가며 마지막 화까지 받습니다. 목록이 페이지로 나뉘어도 상관없습니다. 회차 페이지에서 누르면 그 화부터 시작합니다.</div>
+                            <div class="toki-text-xs toki-mt-8 toki-ml-4">시작 회차(비우면 1화)를 열어 받은 뒤 같은 창에서 "다음화"를 눌러 넘어가며 마지막 화(또는 끝 회차)까지 받습니다. 목록이 페이지로 나뉘어도 상관없습니다. 회차 페이지에서 시작 회차를 비우고 누르면 그 화부터 시작합니다.</div>
                         </div>
                         <div class="toki-control-group">
                             <label class="toki-label">에피소드 범위 지정</label>
@@ -9718,12 +9797,18 @@ class MenuModal {
             chainBtn.onclick = async () => {
                 chainBtn.disabled = true;
                 try {
-                    const start = await this.handlers.resolveChainStart();
+                    const startVal = parseInt((doc.getElementById('toki-chain-start') || {}).value, 10);
+                    const start = await this.handlers.resolveChainStart(isNaN(startVal) ? null : startVal);
                     const endVal = parseInt((doc.getElementById('toki-chain-end') || {}).value, 10);
                     const endNum = isNaN(endVal) ? null : endVal;
+                    if (endNum && endNum < start.num) {
+                        popupWindow.alert(`끝 회차(${endNum}화)가 시작 회차(${start.num}화)보다 앞입니다.`);
+                        return;
+                    }
                     const sourceText = {
                         current: '지금 보고 있는 회차',
-                        list: '목록의 1화',
+                        list: '목록',
+                        allPages: '전체 회차 목록',
                         firstButton: '페이지의 "첫화" 버튼',
                         dropdown: '회차 선택 목록',
                         listMin: '목록에서 가장 앞 회차 (1화를 찾지 못함)'
@@ -10973,6 +11058,97 @@ function showProgressModal() {
             progressModal.style.display = 'flex';
         }
     }
+}
+
+
+/***/ }),
+
+/***/ 781:
+/***/ (function(__unused_webpack___webpack_module__, __webpack_exports__, __webpack_require__) {
+
+/* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   $b: function() { return /* binding */ stripSiteBrandFromBodyHead; },
+/* harmony export */   dl: function() { return /* binding */ stripSiteBrand; },
+/* harmony export */   gA: function() { return /* binding */ stripSiteBrandFromMeta; },
+/* harmony export */   qt: function() { return /* binding */ stripSiteBrandFromFilename; }
+/* harmony export */ });
+/**
+ * tokiSync v1.27.0 - 제목·파일명에서 사이트 이름 제거
+ *
+ * 작품명/회차 제목/합본 파일명에 "뉴토끼", "뉴토끼469", "[북토끼]", "| newtoki" 같은 사이트 이름이 섞이지 않도록 정리합니다.
+ * "토끼의 꿈"처럼 사이트 이름이 아닌 단어는 건드리지 않도록, 알려진 사이트 이름(뒤에 붙는 숫자·도메인 포함)만 지웁니다.
+ */
+
+const BRANDS = [
+    '뉴토끼', '마나토끼', '북토끼', '블랙툰', '툰코', '늑대닷컴', '호두코믹스',
+    'newtoki', 'manatoki', 'booktoki', 'blacktoon', 'toonkor', 'wfwf'
+];
+
+// 사이트 이름 + 뒤에 붙는 미러 번호/도메인 (예: 뉴토끼469, newtoki469.com, booktoki300.org)
+const BRAND_TOKEN = `(?:${BRANDS.join('|')})\\s*\\d*(?:\\.(?:com|org|net|xyz|io|me|kr|co))?`;
+const SEP = '[\\-|:·~/]';
+
+const RE_BRACKETED = new RegExp(`[\\[(【]\\s*${BRAND_TOKEN}\\s*[\\])】]`, 'gi');
+// 구분자 + 사이트 이름 (+ 뒤에 사이트 꾸밈말만 이어지면 그것까지) — "(1-3화)" 같은 실제 내용은 남김
+const SITE_TAIL_WORDS = '(?:\\s*[\\-|:·]?\\s*(?:웹툰|웹소설|소설|만화|일본만화|무료|미리보기|최신|사이트|바로가기))*';
+const RE_TRAILING = new RegExp(`\\s*${SEP}+\\s*${BRAND_TOKEN}${SITE_TAIL_WORDS}(?=\\s|$|[\\[(【])`, 'gi');
+const RE_LEADING = new RegExp(`^\\s*${BRAND_TOKEN}\\s*${SEP}+\\s*`, 'i');
+const RE_STANDALONE = new RegExp(`(^|\\s)${BRAND_TOKEN}(?=\\s|$)`, 'gi');
+
+/**
+ * 문자열에서 사이트 이름 제거
+ * @param {string} text
+ * @returns {string} 정리된 문자열 (모두 지워지면 빈 문자열)
+ */
+function stripSiteBrand(text) {
+    if (!text || typeof text !== 'string') return text || '';
+    let s = text
+        .replace(RE_BRACKETED, ' ')
+        .replace(RE_TRAILING, '')
+        .replace(RE_LEADING, '')
+        .replace(RE_STANDALONE, '$1');
+    // 사이트 이름을 지운 뒤 남은 양끝 구분자·중복 공백 정리
+    s = s.replace(/\s{2,}/g, ' ')
+        .replace(new RegExp(`^\\s*${SEP}+\\s*`), '')
+        .replace(new RegExp(`\\s*${SEP}+\\s*$`), '')
+        .trim();
+    return s;
+}
+
+/**
+ * 파일명용: 사이트 이름 제거 (확장자는 유지)
+ */
+function stripSiteBrandFromFilename(filename) {
+    if (!filename || typeof filename !== 'string') return filename;
+    const m = filename.match(/^(.*?)(\.[A-Za-z0-9]{1,5})?$/);
+    const base = stripSiteBrand(m ? m[1] : filename) || (m ? m[1] : filename);
+    return `${base}${(m && m[2]) || ''}`;
+}
+
+/**
+ * 본문 맨 앞 몇 줄 중 사이트 이름만 있거나 "제목 - 뉴토끼" 같은 머리글 줄에서 사이트 이름 제거
+ * (본문 중간은 건드리지 않음)
+ */
+function stripSiteBrandFromBodyHead(text, headLines = 3) {
+    if (!text || typeof text !== 'string') return text || '';
+    const lines = text.split('\n');
+    let seen = 0;
+    for (let i = 0; i < lines.length && seen < headLines; i++) {
+        if (!lines[i].trim()) continue;
+        seen++;
+        const cleaned = stripSiteBrand(lines[i]);
+        if (cleaned !== lines[i].trim()) lines[i] = cleaned;
+    }
+    return lines.join('\n').replace(/^\n+/, '');
+}
+
+/** 빌더 메타데이터(series/title/author/writer)에서 사이트 이름 제거 */
+function stripSiteBrandFromMeta(metadata = {}) {
+    const out = { ...metadata };
+    ['series', 'title', 'author', 'writer'].forEach(k => {
+        if (typeof out[k] === 'string') out[k] = stripSiteBrand(out[k]) || (k === 'author' || k === 'writer' ? '' : out[k]);
+    });
+    return out;
 }
 
 
@@ -13168,6 +13344,10 @@ class ParserFactory {
     }
 }
 
+// EXTERNAL MODULE: ./src/core/epub.js
+var epub = __webpack_require__(523);
+// EXTERNAL MODULE: ./src/core/cbz.js
+var cbz = __webpack_require__(416);
 // EXTERNAL MODULE: ./src/core/txt.js
 var txt = __webpack_require__(409);
 // EXTERNAL MODULE: ./src/core/ui/index.js + 5 modules
@@ -13194,7 +13374,10 @@ var merge_session = __webpack_require__(7);
 var pacing = __webpack_require__(665);
 // EXTERNAL MODULE: ./src/core/chain.js
 var chain = __webpack_require__(460);
+// EXTERNAL MODULE: ./src/core/title-clean.js
+var title_clean = __webpack_require__(781);
 ;// ./src/core/downloader.js
+
 
 
 
@@ -13576,9 +13759,9 @@ async function tokiDownload(rangeSpec, policy = 'zipOfCbzs', forceOverwrite = fa
         // Determine Root Folder Name & Series Title
         const explicitSeriesTitle = (parser.getSeriesTitle() || '').trim();
         const rootFolder = parser.getFormattedTitle(seriesId, first.title, last.title, utils/* getCommonPrefix */.iL);
-        const seriesTitle = (explicitSeriesTitle || rootFolder.replace(/^\[[a-zA-Z0-9_\-]+\]\s*/, ''))
+        const seriesTitle = (0,title_clean/* stripSiteBrand */.dl)((explicitSeriesTitle || rootFolder.replace(/^\[[a-zA-Z0-9_\-]+\]\s*/, ''))
             .replace(/^Unknown\s*Series$/i, '')
-            .trim() || 'UnknownSeries';
+            .trim()) || 'UnknownSeries';
         const listPrefixTitle = (list.length > 1) ? (0,utils/* getCommonPrefix */.iL)(first.title, last.title) : "";
 
         // [v1.24.0] 수집 시점의 각 챕터별 원본 상세 제목 매핑 객체 구축
@@ -13979,6 +14162,12 @@ async function resumeQueuedWork(options = {}) {
     const stalled = (0,chain/* getChains */.h)().filter(c => c.status === 'stalled'
         && (options.sessionId ? c.mergeSessionId === options.sessionId : (options.chainId ? c.id === options.chainId : true)));
     stalled.forEach(c => { if ((0,chain/* reopenStalledChain */.od)(c.id)) count++; });
+    // [v1.27.0] 합본 세션을 이어받았는데 받을 회차가 남지 않은 순서대로 받기는 마지막 회차부터 다시 열어 다음화를 확인
+    //           (이어받기를 누르자마자 합본이 저장되던 문제 방지)
+    if (options.sessionId) {
+        (0,chain/* getChains */.h)().filter(c => c.mergeSessionId === options.sessionId && c.status !== 'stalled')
+            .forEach(c => { if ((0,chain/* reopenChainFromLast */.$d)(c.id)) count++; });
+    }
 
     (0,anti_sleep/* startSilentAudio */.yS)();
     const targets = (0,core_queue/* getQueue */.IS)()
@@ -14030,10 +14219,10 @@ async function startChainDownload(options = {}) {
     let viewerMeta = null;
     try { viewerMeta = parser.getViewerMetadata ? parser.getViewerMetadata(document) : null; } catch (e) {}
     const explicitSeriesTitle = (parser.getSeriesTitle() || '').trim();
-    const seriesTitle = (explicitSeriesTitle || seriesTitleHint || (viewerMeta && viewerMeta.seriesTitle) || '')
+    const seriesTitle = (0,title_clean/* stripSiteBrand */.dl)((explicitSeriesTitle || seriesTitleHint || (viewerMeta && viewerMeta.seriesTitle) || '')
         .replace(/^\[[^\]]+\]\s*/, '')
         .replace(/^Unknown\s*Series$/i, '')
-        .trim() || 'UnknownSeries';
+        .trim()) || 'UnknownSeries';
 
     // 같은 작품의 연속 받기가 이미 진행 중이면 중복 시작 차단
     const runningChain = (0,chain/* getChains */.h)().find(c => c.seriesTitle === seriesTitle && c.status === 'running'
@@ -14090,10 +14279,6 @@ async function startChainDownload(options = {}) {
     return startBatchPipeline([{ id: firstItemId, url: startUrl, title: `${startN}화` }]);
 }
 
-// EXTERNAL MODULE: ./src/core/epub.js
-var epub = __webpack_require__(523);
-// EXTERNAL MODULE: ./src/core/cbz.js
-var cbz = __webpack_require__(416);
 // EXTERNAL MODULE: ./src/core/parsers/SubscriptionManager.js
 var SubscriptionManager = __webpack_require__(330);
 ;// ./src/core/main.js
@@ -14466,10 +14651,11 @@ async function main() {
             return `${uniq[uniq.length - 1]}-${uniq[0]}`;
         },
         // ── [v1.27.0] 순서대로 받기 (1화부터 다음화를 따라가며) ─────
-        resolveChainStart: async () => {
+        resolveChainStart: async (wantedNum = null) => {
             const parser = await ParserFactory.getParser();
             if (!parser) throw new Error('파서를 찾을 수 없습니다.');
             const list = await parser.getListItems({ allPages: false });
+            const want = parseInt(wantedNum, 10) > 0 ? parseInt(wantedNum, 10) : null;
             // 뷰어(회차) 페이지에서 실행한 경우: 현재 화부터
             if (!list || list.length === 0) {
                 const meta = parser.getViewerMetadata ? parser.getViewerMetadata(document) : {};
@@ -14480,6 +14666,33 @@ async function main() {
                 .filter(p => p.src);
             // 목록 첫 페이지는 보통 최신 회차를 보여 주므로 가장 큰 번호를 "목록상 마지막 화"로 기억 (마지막 화 오판 방지)
             const knownMaxNum = parsed.reduce((mx, p) => (p.n > mx ? p.n : mx), 0) || null;
+
+            // [v1.27.0] 지정한 회차부터: 지금 목록 → 전체 회차 목록(다른 페이지 포함) → 뷰어 회차 선택 목록 순으로 주소 찾기
+            if (want) {
+                const inPage = parsed.find(p => p.n === want);
+                if (inPage) return { url: inPage.src, num: want, title: inPage.title, source: 'list', knownMaxNum };
+                try {
+                    const all = await parser.getListItems({ allPages: true });
+                    const allParsed = (all || []).map(li => parser.parseListItem(li.element || li)).map(p => ({ ...p, n: parseInt(p.num, 10) })).filter(p => p.src);
+                    const hit = allParsed.find(p => p.n === want);
+                    const allMax = allParsed.reduce((mx, p) => (p.n > mx ? p.n : mx), 0) || knownMaxNum;
+                    if (hit) return { url: hit.src, num: want, title: hit.title, source: 'allPages', knownMaxNum: allMax };
+                } catch (e) {
+                    console.warn('[TokiSync] 전체 회차 목록 탐색 실패:', e);
+                }
+                try {
+                    if (typeof parser._collectViaViewerDropdown === 'function') {
+                        const dd = await parser._collectViaViewerDropdown(list);
+                        const dp = (dd || []).map(li => parser.parseListItem(li)).map(p => ({ ...p, n: parseInt(p.num, 10) })).filter(p => p.src);
+                        const hit = dp.find(p => p.n === want);
+                        if (hit) return { url: hit.src, num: want, title: hit.title, source: 'dropdown', knownMaxNum };
+                    }
+                } catch (e) {
+                    console.warn('[TokiSync] 회차 드롭다운 탐색 실패:', e);
+                }
+                throw new Error(`${want}화 주소를 목록에서 찾지 못했습니다. ${want}화 페이지를 직접 연 다음, 시작 회차 칸을 비우고 버튼을 누르면 그 화부터 시작합니다.`);
+            }
+
             const one = parsed.find(p => p.n === 1);
             if (one) return { url: one.src, num: 1, title: one.title, source: 'list', knownMaxNum };
             // 목록에 1화가 없으면: "첫화/첫회/1화" 버튼 → 뷰어 회차 선택 드롭다운 → 목록의 가장 앞 회차 순으로 시도
