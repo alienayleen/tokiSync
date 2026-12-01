@@ -75,7 +75,7 @@ ${commentForm()}
 <meta name="subject" content="${novelTitle}"></head><body>
 <h1 class="hero-v2-title">${novelTitle} - 북토끼300</h1>
 <ul class="novel-eps">
-${Array.from({ length: total }, (_, i) => total - i).map(n => `  <li class="ep-row-v2"><a href="/novel/200/${n}"><span class="ne-num">${n}</span><span class="ne-title">[북토끼] ${novelTitle} ${n}화</span></a></li>`).join('\n')}
+${Array.from({ length: total }, (_, i) => total - i).map(n => `  <li class="ep-row-v2"><a href="/novel/200/${n}"><span class="ne-num">${n}</span><span class="ne-title">${options.genericTitles ? '웹툰 미리보기' : `[북토끼] ${novelTitle} ${n}화`}</span></a></li>`).join('\n')}
 </ul></body></html>`;
     const novelViewerPage = (n) => {
         const cc = customCaptcha(n);
@@ -89,7 +89,7 @@ ${Array.from({ length: total }, (_, i) => total - i).map(n => `  <li class="ep-r
         return `<!doctype html><html><head><meta charset="utf-8"><title>${novelTitle} ${n}화</title>
 <meta property="og:title" content="${novelTitle}"></head><body>
 <div class="crumb"><a href="/novel/200">${novelTitle}</a> <strong>${n}화</strong></div>
-<h1 class="ne-h1">${novelTitle} ${n}화 (북토끼300)</h1>
+<h1 class="ne-h1">${options.genericTitles ? '뉴토끼 - 웹툰 미리보기' : `${novelTitle} ${n}화 (북토끼300)`}</h1>
 <article class="novel-viewer"><div class="theme-novel-content"></div></article>
 <script>// 실제 사이트처럼 로드 직후 자바스크립트로 본문을 닫힌 Shadow DOM에 렌더링 (스크립트의 attachShadow 후킹은 그 전에 적용됨)
 window.addEventListener('load', function () { setTimeout(function () { var host = document.querySelector('.theme-novel-content'); var sr = host.attachShadow({ mode: 'closed' }); sr.innerHTML = ${JSON.stringify('<style>p{margin:0 0 1em}</style>')} + ${JSON.stringify(paras)}; }, 300); });</script>

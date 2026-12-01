@@ -15,7 +15,7 @@ import { TxtBuilder } from './txt.js';
 import { saveFile } from './utils.js';
 import { getMergeSession, storeMergeEpisode, scheduleMergeCheck, installMergeWatcher, updateMergeItemMeta } from './merge-session.js';
 import { continueChain } from './chain.js';
-import { stripSiteBrand, stripSiteBrandFromFilename } from './title-clean.js';
+import { stripSiteBrand, stripSiteBrandFromFilename, cleanEpisodeTitle, isGenericEpisodeTitle } from './title-clean.js';
 import { reportPacingSuccess, reportBlockSignal } from './pacing.js';
 
 // Reference for the single worker popup (used in sequential mode)
@@ -553,7 +553,7 @@ export function initBatchWorkerController() {
         let reuseNext = null;
         if (item.chainId) {
             const pageTitle = stripSiteBrand((payload.pageEpisodeTitle || '').trim());
-            if (pageTitle && pageTitle !== 'UnknownEpisode') {
+            if (pageTitle && pageTitle !== 'UnknownEpisode' && !isGenericEpisodeTitle(pageTitle, item.title)) {
                 item.episodeTitle = pageTitle;
                 updateQueueItem(matchedId, { episodeTitle: pageTitle });
                 if (item.mergeSessionId) updateMergeItemMeta(item.mergeSessionId, matchedId, { title: pageTitle });
@@ -616,7 +616,9 @@ export function initBatchWorkerController() {
         });
 
         try {
-            const { category, destination, novelFormat, episodeTitle, episodeNum, rootFolder, title, matchedRule, localNameTemplate } = item;
+            const { category, destination, novelFormat, episodeNum, rootFolder, title, matchedRule, localNameTemplate } = item;
+            // [v1.27.0] 목차·파일명에 쓸 회차 제목: 사이트 이름 제거 + "웹툰 미리보기"처럼 실제 제목이 아니면 "○화"
+            const episodeTitle = cleanEpisodeTitle(item.episodeTitle, episodeNum, title);
             const isNovel = (category === 'Novel' || category === 'novel');
             const siteName = matchedRule?.name || "TokiSync Parser";
 
