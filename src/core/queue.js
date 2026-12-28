@@ -710,6 +710,8 @@ export const runSchedulerOnce = async () => {
         // (saveRawQueue가 내부적으로 EVT.UPDATE_PROGRESS를 이미 발생시키므로 별도 emit 불필요.
         //  변경사항이 없을 때는 굳이 다시 쓰지 않아 리스너 재발화를 방지한다.)
         if (queue.some(item => item.status === 'completed' || item.status === 'failed')) {
+          const failed = queue.filter(item => item.status === 'failed');
+          if (failed.length > 0) EventBus.emit(EVT.QUEUE_FAILED_CLEARED, { items: failed });
           removeCompletedAndFailedItems();
         }
       }

@@ -48,11 +48,18 @@ export const moveUpInWaitlist = (id) => {
 // 사용자가 멈춘 작품을 두고 "다음 작품 시작"을 누른 경우: 그 작품은 더 기다리지 않음
 const passedOver = new Set();
 
+// 합본·순서대로 받기가 아닌 일반 받기에서 끝내 실패한 회차.
+// 대기열은 모두 끝나면 실패 항목도 바로 지우므로, 지워지는 시점에 여기에 옮겨 둠 (새로 받기를 시작하면 비움)
+const failedDownloads = new Set();
+const failedKeys = (items) => items
+    .filter(q => q.status === 'failed' && q.ownerTabId === TAB_ID && !q.mergeSessionId)
+    .map(q => `${q.id}@${q.lastActivity || 0}`);
+
 /** 이 탭에서 시작했지만 끝까지 받지 못하고 멈춘 작업 (끝남이 아닌데 받을 회차가 없음) */
 const stoppedWorkIds = () => [
     ...getMergeSessions().filter(s => s.ownerTabId === TAB_ID && s.status === MERGE_STATUS.ATTENTION),
     ...getChains().filter(c => c.ownerTabId === TAB_ID && c.status !== 'done')
-].map(x => x.id);
+].map(x => x.id).concat([...failedDownloads], failedKeys(getQueue()));
 
 /**
  * 다음 작품을 시작해도 되는지
@@ -77,6 +84,7 @@ export const isWaitlistArmed = () => armed;
 /** 이 탭에서 받기를 시작했음을 알림 → 끝나면 대기리스트의 다음 작품으로 넘어감 */
 export const armWaitlist = () => {
     armed = true;
+    failedDownloads.clear();
     if (!timer) timer = setInterval(() => { advanceWaitlist().catch(e => console.warn('[Waitlist] 진행 확인 실패:', e)); }, 3000);
 };
 
@@ -93,6 +101,9 @@ export const initWaitlist = (launcher) => {
     // 사용자가 수집을 중단하거나 대기열을 비우면 다음 작품도 자동으로 시작하지 않음
     EventBus.on(EVT.QUEUE_STOP_ALL, disarm);
     EventBus.on(EVT.QUEUE_RESET, disarm);
+    EventBus.on(EVT.QUEUE_FAILED_CLEARED, ({ items }) => {
+        failedKeys(items).forEach(key => { if (!passedOver.has(key)) failedDownloads.add(key); });
+    });
     // 다른 탭에서 담거나 뺀 내용을 대시보드에 반영
     if (typeof GM_addValueChangeListener !== 'undefined') {
         GM_addValueChangeListener(KEY, (k, o, n, remote) => { if (remote) EventBus.emit(EVT.UPDATE_PROGRESS); });

@@ -4,7 +4,7 @@ import { initBatchWorkerController } from './worker-controller.js';
 import { CbzBuilder } from './cbz.js';
 import { getConfig, setConfig, invalidateConfigCache } from './config.js';
 import { numberEpisodes, findEpisode } from './episode-num.js';
-import { addToWaitlist, getWaitlist, startNext, initWaitlist, getWorkStatus } from './waitlist.js';
+import { addToWaitlist, getWaitlist, startNext, initWaitlist, getWorkStatus, armWaitlist } from './waitlist.js';
 import { touchQueueItem, withSharedData, stopAllWorkers } from './queue.js';
 import JSZip from 'jszip';
 import { getOrphanItems, reclaimOrphanItems, runSchedulerOnce, updateQueueItem, rewriteUrlOrigin, TAB_ID as CURRENT_TAB_ID } from './queue.js';
@@ -1900,6 +1900,25 @@ test('[v1.27.0] 대기리스트는 순서대로 하나씩 시작하고, 받는 �
         if (!await startNext()) throw new Error('첫 작품이 시작되지 않음');
         if (getWorkStatus() !== 'busy' || await startNext()) throw new Error('받는 중인데 다음 작품을 시작함');
         if (started.join() !== '가' || getWaitlist().length !== 1) throw new Error(`시작 순서 오류: ${started}`);
+        stopAllWorkers(true);
+    } finally {
+        clearQueue();
+        m.restore();
+    }
+});
+
+test('[v1.27.0] 일반 받기가 끝내 실패하면 대기열이 자동 정리된 뒤에도 다음 작품을 시작하지 않아야 합니다.', async () => {
+    const m = installV127Mocks();
+    try {
+        initWaitlist(() => {});
+        addEpisodesToQueue([{ title: '1화', url: 'http://localhost/webtoon/7/1', episodeNum: '1' }], '실패작품', {});
+        updateQueueItem(getQueueItemId('실패작품', '1'), { status: 'failed', errorMsg: '타임아웃' });
+        if (getWorkStatus() !== 'blocked') throw new Error(`정리 전 상태 오류: ${getWorkStatus()}`);
+        await runSchedulerOnce();
+        if (getQueue().length !== 0) throw new Error('실패 항목이 자동 정리되지 않음 (시험 전제 불충족)');
+        if (getWorkStatus() !== 'blocked') throw new Error(`정리 후 상태 오류: ${getWorkStatus()}`);
+        armWaitlist(); // 사용자가 새로 받기를 시작하면 이전 실패는 더 기다리지 않음
+        if (getWorkStatus() !== 'idle') throw new Error(`새로 시작한 뒤 상태 오류: ${getWorkStatus()}`);
         stopAllWorkers(true);
     } finally {
         clearQueue();
