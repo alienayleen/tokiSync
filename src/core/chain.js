@@ -221,6 +221,11 @@ export const continueChain = (item, payload = {}, options = {}) => {
             stallChain(chain.id, item, `${currentNum}화에서 다음화 링크를 찾지 못했습니다 (목록상 ${limit}화까지 있음). 수집 창에 캡차나 오류 화면이 떠 있었는지 확인한 뒤 "이어서 받기"를 눌러 주세요.`);
             return null;
         }
+        // 마지막 회차 번호를 모르는데 이 회차에서 캡차나 실패를 겪었다면 마지막 화라고 단정하지 않음
+        if (!limit && (item.captchaSeen || (item.retryCount || 0) > 0)) {
+            stallChain(chain.id, item, `${currentNum}화에서 다음화 링크를 찾지 못했습니다. 이 회차에서 캡차나 오류가 있었으므로 마지막 화인지 확인이 필요합니다. 더 있으면 "이어서 받기"를, 마지막 화가 맞으면 "지금 합본 저장"을 눌러 주세요.`);
+            return null;
+        }
         finishChain(chain.id, '다음화 링크가 없어 마지막 화로 판단했습니다');
         return null;
     }

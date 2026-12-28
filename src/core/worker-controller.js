@@ -1034,7 +1034,7 @@ export function initBatchWorkerController() {
                 const queue = getQueue();
                 const item = queue.find(i => i.id === matchedId);
                 if (item) {
-                    if (!item.captchaSince) updateQueueItem(matchedId, { captchaSince: Date.now() });
+                    if (!item.captchaSince) updateQueueItem(matchedId, { captchaSince: Date.now(), captchaSeen: true });
                     // [Liveness Guard 오작동 방지] 단일 모드는 캡차 감지 시 타임아웃을 5분으로
                     // 연장하지만, 배치 모드는 이 신호를 받고도 lastActivity를 갱신하지 않아
                     // 60초 타임아웃 감시에 그대로 걸려 캡차 해제를 기다리는 정상 회차까지

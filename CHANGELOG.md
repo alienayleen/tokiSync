@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased] - v1.27.0 예정 (2026-11-05)
 
+### 🐛 캡차 뒤 이어받기에서 합본이 바로 저장되던 문제 (2026-12-28)
+- **원인 1 — `merge-session.js`**: 캡차로 재시도 3회를 모두 쓴 회차는 대기열에서 정리됩니다. 이어받기로 이 회차를 다시 등록할 때 `chainId`·`chainSeq`가 빠져, 그 회차만 받고 다음화로 넘어가지 못한 채 합본을 저장했습니다. 재등록 시 체인 정보를 되살립니다.
+- **원인 2 — `worker-extractor.js`**: 이미지가 0장이거나 전부 실패한 만화 회차를 성공으로 처리했습니다. 이제 실패로 보고해 재시도합니다.
+- **안전장치 — `merge-session.js`, `chain.js`**: 순서대로 받기가 "끝남"으로 판정되지 않았으면 합본을 자동 저장하지 않습니다. 마지막 회차 번호를 모르는 작품에서 캡차·실패를 겪은 회차에 다음화 링크가 없으면 끝내지 않고 "멈춤"으로 둡니다.
+- **시험**: E2E `chain-captcha-giveup`, `novel-chain-captcha-giveup`, `chain-unknown-block` 추가 (수정 전 빌드에서 세 가지 모두 1-2화만 저장되는 것을 재현).
+
 ### 📚 합본 우선 파이프라인 (Merge Session)
 - **버그 수정 — 만화 "챕터 묶음(zipOfCbzs)" 합본이 동작하지 않던 문제**: v1.26.4에서 단행본 합본을 제외한 모든 정책을 배치 큐로 통합하면서, `zipOfCbzs`는 회차별 개별 CBZ로만 저장되고 `masterZip`은 사용되지 않았습니다(기본 정책 `folderInCbz`도 `zipOfCbzs`로 매핑되므로 기본 설정 사용자 모두 해당).
 - **신규 `src/core/merge-session.js`, `src/core/merge-store.js`**: 소설 범위 합본(`novelVolume`)과 챕터 묶음(`zipOfFiles`)을 배치 큐 위에서 처리합니다. 회차를 받는 즉시 저장소(소설 본문: GM 스토리지, 만화 CBZ: 사이트 origin의 IndexedDB)에 보관하고, 모든 회차가 끝나면 번호 순서대로 한 파일(또는 분할 단위별 ZIP)로 저장합니다.

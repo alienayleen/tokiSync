@@ -1,7 +1,7 @@
 /**
  * TokiSync E2E 시험 (실제 Chromium + 빌드 번들 + 가짜 사이트)
  * 사용: node test/e2e/run-e2e.cjs [scenario]
- *   scenario: range (기본) | captcha | captcha-stuck | chain | chain-from | chain-resume-done | chain-captcha | chain-stall | resume | domain-switch | stale-cooldown
+ *   scenario: range (기본) | captcha | captcha-stuck | chain | chain-from | chain-resume-done | chain-captcha | chain-captcha-giveup | chain-unknown-block | chain-stall | resume | domain-switch | stale-cooldown
  *   novel-<scenario>: 소설 목록/뷰어로 같은 시나리오 실행 (예: novel-resume)
  *   E2E_SLEEP=slow: 대기 속도 설정을 바꿔 실행
  * 사전 조건: npm run build:core (dist/tokiSync.user.js)
@@ -39,7 +39,7 @@ async function waitFor(fn, timeoutMs, label) {
 }
 
 (async () => {
-    const site = await createMockSite({ total: 3, ...(baseScenario === 'captcha' ? { captchaEp: 1 } : {}), ...(baseScenario === 'captcha-stuck' ? { captchaEp: 1, captchaStuck: true } : {}), ...(baseScenario === 'chain-captcha' ? { customCaptchaEp: 2 } : {}), ...(baseScenario === 'chain-stall' ? { missingNextOnceEp: 2 } : {}), ...(baseScenario === 'generic-chain' ? { genericTitles: true } : {}) });
+    const site = await createMockSite({ total: 3, ...(baseScenario === 'captcha' ? { captchaEp: 1 } : {}), ...(baseScenario === 'captcha-stuck' ? { captchaEp: 1, captchaStuck: true } : {}), ...(baseScenario === 'chain-captcha' ? { customCaptchaEp: 2 } : {}), ...(baseScenario === 'chain-captcha-giveup' ? { stuckCaptchaEp: 2 } : {}), ...(baseScenario === 'chain-unknown-block' ? { unknownBlockEp: 2 } : {}), ...(baseScenario === 'chain-stall' ? { missingNextOnceEp: 2 } : {}), ...(baseScenario === 'generic-chain' ? { genericTitles: true } : {}) });
     const browser = await chromium.launch();
     const context = await browser.newContext({ acceptDownloads: true });
     // Tampermonkey처럼 http(s) 문서마다 1회 주입 (about:blank 대시보드 창에는 주입하지 않음)
@@ -184,6 +184,37 @@ async function waitFor(fn, timeoutMs, label) {
             await waitFor(async () => (await savedFiles()).some(n => /\((1-3화)\)\.(zip|txt|epub)$/.test(n)), 200000, '이어받은 뒤 3화까지 합본 저장');
             const files = await savedFiles();
             if (files.some(n => /\((1화)\)/.test(n))) throw new Error(`이어받기 직후 1화짜리 합본이 먼저 저장됨: ${files.join(', ')}`);
+            result.ok = true;
+        } else if (baseScenario === 'chain-captcha-giveup' || baseScenario === 'chain-unknown-block') {
+            // chain-captcha-giveup: 2화 캡차에서 수집 창이 닫혀 재시도를 모두 소진 → 캡차가 풀린 뒤 이어받기 → 2화만 받고 저장하지 말고 3화까지 받아야 함
+            // chain-unknown-block: 2화에서 캡차로 알아볼 수 없는 차단 화면 → 빈 회차를 성공으로 치지 말고 다시 시도해 3화까지 받아야 함
+            await page.evaluate((novel) => { if (novel) { GM_setValue('TOKI_NOVEL_MODE', 'singleVolume'); GM_setValue('TOKI_NOVEL_FORMAT', 'txt'); } else { GM_setValue('TOKI_DOWNLOAD_POLICY', 'zipOfCbzs'); } }, IS_NOVEL);
+            let dash = await openDashboard();
+            await dash.click('#toki-btn-chain-start');
+            // 목록에서 마지막 회차 번호를 알 수 없는 경우로 가정 (마지막 화 판단이 가장 약한 조건)
+            await waitFor(() => page.evaluate(() => {
+                const c = GM_getValue('TOKI_CHAINS', {});
+                if (!Object.keys(c).length) return false;
+                Object.values(c).forEach(x => { x.knownMaxNum = null; });
+                GM_setValue('TOKI_CHAINS', c);
+                return true;
+            }), 20000, '순서대로 받기 시작');
+            if (baseScenario === 'chain-captcha-giveup') {
+                await waitFor(() => page.evaluate(() => GM_getValue('TOKI_DOWNLOAD_QUEUE', []).some(q => q.episodeNum === '2' && q.captchaSince)), 120000, '2화 캡차 감지');
+                // 이미 두 번 실패한 것으로 두고 수집 창을 닫음 → 세 번째 실패로 확정
+                await page.evaluate(() => GM_setValue('TOKI_DOWNLOAD_QUEUE', GM_getValue('TOKI_DOWNLOAD_QUEUE', []).map(q => q.episodeNum === '2' ? { ...q, retryCount: 2 } : q)));
+                for (const p of context.pages()) { if (p !== page && /\/(ep)?2$/.test(p.url())) await p.close().catch(() => {}); }
+                await waitFor(() => page.evaluate(() => Object.values(GM_getValue('TOKI_MERGE_SESSIONS', {})).some(s => s.status === 'attention')), 60000, '합본 보류 상태');
+                if ((await savedFiles()).length) throw new Error('이어받기 전에 합본이 저장됨');
+                site.options.stuckCaptchaEp = null;
+                await dash.close().catch(() => {});
+                dash = await openDashboard();
+                await waitFor(() => dash.$('[data-work-action="resume-session"]'), 10000, '이어받기 버튼 표시');
+                await dash.click('[data-work-action="resume-session"]');
+            }
+            await waitFor(async () => (await savedFiles()).length > 0, 240000, '합본 저장');
+            const files = await savedFiles();
+            if (!files.some(n => /\(1-3화\)\.(zip|txt|epub)$/.test(n))) throw new Error(`3화까지 받기 전에 합본이 저장됨: ${files.join(', ')}`);
             result.ok = true;
         } else if (baseScenario === 'chain-captcha' || baseScenario === 'chain-stall') {
             // chain-captcha: 2화에서 사이트 자체 캡차 화면 → 풀린 뒤 이어서 3화까지 합본 (캡차 화면을 마지막 화로 오판하지 않아야 함)

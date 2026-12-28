@@ -27,6 +27,16 @@ ${Array.from({ length: total }, (_, i) => total - i).map(n => `  <li class="ep-r
 
     // 그누보드식 자체 캡차 화면 (자동입력 방지 문자). customCaptchaEp 회차를 처음 열 때 1회 표시 후 몇 초 뒤 정상 화면으로(사용자가 푼 상황)
     const customCaptcha = (n) => {
+        // 풀릴 때까지 계속 나오는 캡차 화면 (시험에서 options.stuckCaptchaEp = null로 바꾸면 풀린 것으로 봄)
+        if (options.stuckCaptchaEp === n) {
+            return `<!doctype html><html><head><meta charset="utf-8"><title>캡챠 인증</title></head><body>
+<form action="/bbs/captcha_check.php" method="post"><input type="text" name="captcha_key" id="captcha_key"><p>자동입력 방지 문자를 입력해 주세요.</p></form></body></html>`;
+        }
+        // 캡차인지 알아볼 단서가 없는 차단 화면 (본문·이미지·다음화 링크 없음)을 1회 표시
+        if (options.unknownBlockEp === n && !options._unknownBlockServed) {
+            options._unknownBlockServed = true;
+            return `<!doctype html><html><head><meta charset="utf-8"><title>접속 확인</title></head><body><p>접속을 확인하고 있습니다.</p></body></html>`;
+        }
         if (options.customCaptchaEp === n && !options._customCaptchaServed) {
             options._customCaptchaServed = true;
             return `<!doctype html><html><head><meta charset="utf-8"><title>캡챠 인증</title><meta http-equiv="refresh" content="${options.captchaRefreshSec || 8}"></head><body>
