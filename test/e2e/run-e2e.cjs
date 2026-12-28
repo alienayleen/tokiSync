@@ -2,6 +2,7 @@
  * TokiSync E2E 시험 (실제 Chromium + 빌드 번들 + 가짜 사이트)
  * 사용: node test/e2e/run-e2e.cjs [scenario]
  *   scenario: range (기본) | captcha | captcha-stuck | chain | chain-from | chain-resume-done | chain-captcha | chain-captcha-giveup | chain-unknown-block | chain-stall | resume | domain-switch | stale-cooldown
+ *             | chain-zero (0화 지정) | chain-zero-ordinal (순번이 밀린 목록, 시작 칸 비움) | range-zero | waitlist | save-folder
  *   novel-<scenario>: 소설 목록/뷰어로 같은 시나리오 실행 (예: novel-resume)
  *   E2E_SLEEP=slow: 대기 속도 설정을 바꿔 실행
  * 사전 조건: npm run build:core (dist/tokiSync.user.js)
@@ -39,7 +40,7 @@ async function waitFor(fn, timeoutMs, label) {
 }
 
 (async () => {
-    const site = await createMockSite({ total: 3, ...(baseScenario === 'captcha' ? { captchaEp: 1 } : {}), ...(baseScenario === 'captcha-stuck' ? { captchaEp: 1, captchaStuck: true } : {}), ...(baseScenario === 'chain-captcha' ? { customCaptchaEp: 2 } : {}), ...(baseScenario === 'chain-captcha-giveup' ? { stuckCaptchaEp: 2 } : {}), ...(baseScenario === 'chain-unknown-block' ? { unknownBlockEp: 2 } : {}), ...(baseScenario === 'chain-stall' ? { missingNextOnceEp: 2 } : {}), ...(baseScenario === 'generic-chain' ? { genericTitles: true } : {}) });
+    const site = await createMockSite({ total: 3, ...(baseScenario === 'captcha' ? { captchaEp: 1 } : {}), ...(baseScenario === 'captcha-stuck' ? { captchaEp: 1, captchaStuck: true } : {}), ...(baseScenario === 'chain-captcha' ? { customCaptchaEp: 2 } : {}), ...(baseScenario === 'chain-captcha-giveup' ? { stuckCaptchaEp: 2 } : {}), ...(baseScenario === 'chain-unknown-block' ? { unknownBlockEp: 2 } : {}), ...(baseScenario === 'chain-stall' ? { missingNextOnceEp: 2 } : {}), ...(/-zero$/.test(baseScenario) ? { prologue: 'zero' } : {}), ...(baseScenario === 'chain-zero-ordinal' ? { prologue: 'ordinal' } : {}), ...(baseScenario === 'generic-chain' ? { genericTitles: true } : {}) });
     const browser = await chromium.launch();
     const context = await browser.newContext({ acceptDownloads: true });
     // Tampermonkey처럼 http(s) 문서마다 1회 주입 (about:blank 대시보드 창에는 주입하지 않음)
@@ -81,14 +82,14 @@ async function waitFor(fn, timeoutMs, label) {
     await page.reload();
     await sleep(1500);
 
-    const openDashboard = async () => {
+    const openDashboard = async (page_ = page) => {
         // 대시보드 창이 늦게 뜨는 경우가 있어 1회 재시도 (메뉴 등록 전 호출 대비)
         let dash = null;
         for (let attempt = 0; attempt < 2 && !dash; attempt++) {
             try {
                 [dash] = await Promise.all([
                     context.waitForEvent('page', { timeout: 15000 }),
-                    page.evaluate(() => window.__gmMenu['⚙️ 설정 (Settings)']())
+                    page_.evaluate(() => window.__gmMenu['⚙️ 설정 (Settings)']())
                 ]);
             } catch (e) {
                 if (attempt === 1) throw e;
@@ -236,6 +237,63 @@ async function waitFor(fn, timeoutMs, label) {
             const files = await savedFiles();
             if (files.some(n => /\((1-2화|1화)\)/.test(n))) throw new Error(`중간 회차에서 합본이 먼저 저장됨: ${files.join(', ')}`);
             result.ok = true;
+        } else if (baseScenario === 'chain-zero' || baseScenario === 'chain-zero-ordinal' || baseScenario === 'range-zero') {
+            // 프롤로그(0화)가 있는 작품: 0화부터 받아야 함
+            await page.evaluate((novel) => { if (novel) { GM_setValue('TOKI_NOVEL_MODE', 'singleVolume'); GM_setValue('TOKI_NOVEL_FORMAT', 'txt'); } else { GM_setValue('TOKI_DOWNLOAD_POLICY', 'zipOfCbzs'); } }, IS_NOVEL);
+            await page.reload();
+            await sleep(1500);
+            const dash = await openDashboard();
+            if (baseScenario === 'range-zero') {
+                await dash.fill('#toki-range-input', '0-1');
+                await dash.click('#toki-btn-down-range');
+            } else {
+                if (baseScenario === 'chain-zero') await dash.fill('#toki-chain-start', '0');
+                await dash.click('#toki-btn-chain-start');
+            }
+            const range = baseScenario === 'range-zero' ? '(0-1화)' : '(0-3화)';
+            await waitFor(async () => (await savedFiles()).some(n => n.includes(range)), 200000, `${range} 합본 저장`);
+            if (!site.hits.some(h => /\/(ep)?0$/.test(h))) throw new Error('0화 페이지를 열지 않음');
+            result.ok = true;
+        } else if (baseScenario === 'waitlist') {
+            // 웹툰을 담아 바로 시작 → 다른 탭에서 소설을 담음 → 웹툰이 끝난 뒤에만 소설을 시작해 둘 다 저장
+            await page.evaluate(() => { GM_setValue('TOKI_DOWNLOAD_POLICY', 'zipOfCbzs'); GM_setValue('TOKI_NOVEL_MODE', 'singleVolume'); GM_setValue('TOKI_NOVEL_FORMAT', 'txt'); });
+            const dash = await openDashboard();
+            await dash.click('#toki-btn-waitlist-add');
+            await waitFor(() => site.hits.some(h => /ep1$/.test(h)), 60000, '첫 작품 시작');
+            const pageB = await context.newPage();
+            await pageB.goto(`${site.origin}/novel/200`);
+            await sleep(1500);
+            const dashB = await openDashboard(pageB);
+            await dashB.click('#toki-btn-waitlist-add');
+            await waitFor(() => page.evaluate(() => GM_getValue('TOKI_WAITLIST', []).length === 1), 20000, '두 번째 작품 담기');
+            if (!await waitFor(() => dashB.$('[data-work-action="waitlist-remove"]'), 5000, '대기리스트 표시')) throw new Error('대기리스트가 보이지 않음');
+            if (process.env.E2E_SHOT) await dashB.screenshot({ path: process.env.E2E_SHOT });
+            // 담은 뒤에는 그 작품 탭을 닫아도 됨
+            await dashB.close();
+            await pageB.close();
+            await waitFor(async () => (await savedFiles()).some(n => /테스트웹툰.*1-3화/.test(n)), 150000, '첫 작품 저장');
+            if (site.hits.some(h => /\/novel\/200\/\d/.test(h))) throw new Error('첫 작품이 끝나기 전에 두 번째 작품을 시작함');
+            await waitFor(async () => (await savedFiles()).some(n => /테스트소설.*1-3화/.test(n)), 150000, '두 번째 작품 저장');
+            result.ok = true;
+        } else if (baseScenario === 'save-folder') {
+            // 폴더 선택창은 자동화할 수 없으므로 브라우저 내부 폴더(OPFS)를 고른 것으로 흉내 냄
+            const dash = await openDashboard();
+            await dash.evaluate(() => { window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('picked', { create: true }); });
+            await dash.click('[data-tab="settings"]');
+            await dash.click('#toki-btn-folder-pick');
+            await waitFor(() => dash.evaluate(() => document.getElementById('toki-folder-status').textContent.includes('picked')), 10000, '폴더 지정 표시');
+            await dash.click('[data-tab="download"]');
+            const inFolder = () => page.evaluate(async () => { const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('picked'); const out = []; for await (const [n, h] of d.entries()) out.push([n, (await h.getFile()).size]); return out; });
+            for (const count of [1, 2]) {
+                await dash.fill('#toki-range-input', '1');
+                await dash.click('#toki-btn-down-range');
+                await waitFor(async () => (await inFolder()).filter(f => /\.cbz$/.test(f[0]) && f[1] > 0).length >= count, 90000, `폴더에 ${count}번째 저장`);
+                await sleep(1500);
+            }
+            result.folder = await inFolder();
+            if (!result.folder.some(f => / \(1\)\.cbz$/.test(f[0]))) throw new Error('같은 이름 파일을 덮어씀');
+            if ((await savedFiles()).length) throw new Error('지정한 폴더가 아니라 다운로드로 저장됨');
+            result.ok = true;
         } else if (baseScenario === 'chain') {
             await page.evaluate((novel) => { if (novel) { GM_setValue('TOKI_NOVEL_MODE', 'singleVolume'); GM_setValue('TOKI_NOVEL_FORMAT', 'txt'); } else { GM_setValue('TOKI_DOWNLOAD_POLICY', 'zipOfCbzs'); } }, IS_NOVEL);
             const dash = await openDashboard();
@@ -246,7 +304,8 @@ async function waitFor(fn, timeoutMs, label) {
             // 도메인 A에서 합본 다운로드 → 1화 보관 후 도메인 A를 떠남 → 도메인 B 페이지에서 "현재 도메인으로 바꿔 이어받기"
             await page.evaluate((novel) => { if (novel) { GM_setValue('TOKI_NOVEL_MODE', 'singleVolume'); GM_setValue('TOKI_NOVEL_FORMAT', 'txt'); } else { GM_setValue('TOKI_DOWNLOAD_POLICY', 'zipOfCbzs'); } }, IS_NOVEL);
             let dash = await openDashboard();
-            await dash.click('#toki-btn-down-all');
+            await dash.fill('#toki-range-input', '1-3');
+            await dash.click('#toki-btn-down-range');
             await waitFor(() => page.evaluate(() => Object.values(GM_getValue('TOKI_MERGE_SESSIONS', {})).some(s => (s.storedIds || []).length >= 1)), 90000, '도메인 A에서 첫 회차 보관');
             for (const p of context.pages()) { if (p !== page) await p.close().catch(() => {}); }
             // 원래 탭(A)은 열어 둔 채(캡차로 멈춘 상황 가정) 도메인 B로 이동한 새 탭에서 가져오기
@@ -266,10 +325,56 @@ async function waitFor(fn, timeoutMs, label) {
             result.domainBEpisodeHits = bEpisodes;
             if (!bEpisodes.some(h => /(ep)?[23]$/.test(h))) throw new Error('도메인 B에서 남은 회차를 받지 않음');
             result.ok = true;
+        } else if (baseScenario === 'dashboard') {
+            // 대시보드 창은 하나만, 앞으로 끌어오지 않고, 알림창 대신 안쪽 알림, 원래 페이지를 떠나면 함께 닫힘
+            const shot = async (d, name) => { if (process.env.E2E_SHOT_DIR) await d.screenshot({ path: path.join(process.env.E2E_SHOT_DIR, `dash-${name}.png`) }); };
+            const dashCount = async () => (await Promise.all(context.pages().map(p => p.evaluate(() => window.name).catch(() => '')))).filter(n => n.startsWith('TokiSync_Dashboard')).length;
+            let dash = await openDashboard();
+            result.size = await dash.evaluate(() => [innerWidth, innerHeight]);
+            await dash.evaluate(() => { window.__focused = 0; window.focus = () => { window.__focused++; }; });
+            for (const tab of ['settings', 'tools', 'logs', 'progress', 'download']) {
+                await dash.click(`[data-tab="${tab}"]`);
+                const over = await dash.evaluate(() => { const b = document.querySelector('.toki-modal-body'); return b.scrollWidth - b.clientWidth; });
+                if (over > 0) throw new Error(`${tab} 탭이 가로로 ${over}px 넘침`);
+                await shot(dash, tab);
+            }
+            await dash.fill('#toki-range-input', '99');
+            await dash.click('#toki-btn-down-range');
+            await waitFor(() => dash.$('#toki-notices .toki-notice'), 20000, '대시보드 안쪽 알림');
+            await shot(dash, 'notice');
+            if (logs.some(l => l.includes('DIALOG'))) throw new Error('일반 알림이 알림창으로 뜸');
+            await dash.click('#toki-notices button');
+            await dash.fill('#toki-range-input', '1-3');
+            await dash.click('#toki-btn-down-range');
+            await waitFor(() => dash.evaluate(() => !!document.querySelector('.toki-worker-progress-item')), 60000, '진행 표시');
+            await shot(dash, 'running-download');
+            await dash.click('[data-tab="progress"]');
+            await shot(dash, 'running-progress');
+            await waitFor(async () => (await savedFiles()).length >= 1, 120000, '첫 회차 저장');
+            if (await dashCount() !== 1) throw new Error(`대시보드 창이 ${await dashCount()}개`);
+            const focused = await dash.evaluate(() => window.__focused);
+            if (focused) throw new Error(`대시보드가 앞으로 끌려 나옴 (${focused}회)`);
+            await page.reload();
+            await waitFor(async () => (await dashCount()) === 0, 10000, '원래 페이지를 떠나면 대시보드도 닫힘');
+            const rect = await page.evaluate(() => GM_getValue('TOKI_DASHBOARD_RECT', null));
+            if (!rect || rect.width !== result.size[0]) throw new Error(`창 크기가 저장되지 않음: ${JSON.stringify(rect)}`);
+            await sleep(1500);
+            dash = await openDashboard();
+            await dash.waitForSelector('.toki-work-card');
+            await shot(dash, 'resume');
+            await dash.setViewportSize({ width: 360, height: 640 });
+            await shot(dash, 'narrow');
+            await dash.setViewportSize({ width: 540, height: 660 });
+            await dash.emulateMedia({ colorScheme: 'dark' });
+            await shot(dash, 'dark');
+            await dash.click('[data-tab="progress"]');
+            await shot(dash, 'dark-progress');
+            result.ok = true;
         } else if (baseScenario === 'resume') {
             await page.evaluate((novel) => { if (novel) { GM_setValue('TOKI_NOVEL_MODE', 'singleVolume'); GM_setValue('TOKI_NOVEL_FORMAT', 'txt'); } else { GM_setValue('TOKI_DOWNLOAD_POLICY', 'zipOfCbzs'); } }, IS_NOVEL);
             let dash = await openDashboard();
-            await dash.click('#toki-btn-down-all');
+            await dash.fill('#toki-range-input', '1-3');
+            await dash.click('#toki-btn-down-range');
             // 첫 회차가 보관되면 원래 탭을 새로고침 (작업 중단 상황 재현)
             await waitFor(() => page.evaluate(() => Object.values(GM_getValue('TOKI_MERGE_SESSIONS', {})).some(s => (s.storedIds || []).length >= 1)), 90000, '첫 회차 보관');
             await dash.close().catch(() => {});

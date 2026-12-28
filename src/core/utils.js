@@ -1,5 +1,5 @@
-import { uploadToGAS } from './gas.js';
-import { LogBox, Notifier } from './ui/index.js';
+import { LogBox } from './ui/index.js';
+import { saveToFolder } from './save-folder.js';
 
 /**
  * 일반 querySelector는 Shadow DOM 경계를 통과하지 못하므로,
@@ -175,28 +175,6 @@ export function extractDeepNovelText(doc, candidateSelectors = []) {
     return "";
 }
 
-export function arrayBufferToBase64(buffer) {
-    const bytes = new Uint8Array(buffer);
-    let binary = "";
-    const chunk_size = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunk_size) {
-        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk_size));
-    }
-    return window.btoa(binary);
-}
-
-export function extractEpisodeNum(filename) {
-    if (!filename) return null;
-    const kavitaMatch = filename.match(/[- ]c(h)?(\d+)/i);
-    const legacyMatch = filename.match(/(\d+)화/);
-    const startNumMatch = filename.match(/^(\d+)/);
-
-    if (kavitaMatch) return kavitaMatch[2];
-    if (legacyMatch) return legacyMatch[1];
-    if (startNumMatch) return startNumMatch[1];
-    return null;
-}
-
 export async function blobToArrayBuffer(blob) {
     if (blob.arrayBuffer) {
         return await blob.arrayBuffer();
@@ -233,93 +211,6 @@ export function getCommonPrefix(str1, str2) {
     prefix = prefix.replace(/[\s\-_]+$/, '');
     
     return prefix.trim();
-}
-
-export async function waitIframeLoad(iframe, url, viewerCfg = {}) {
-    return new Promise((resolve) => {
-        const handler = async () => {
-            iframe.removeEventListener('load', handler);
-            
-            // [Fix] 시나리오 1/4: 고정 sleep(500) 대신 실제 콘텐츠 DOM 폴링
-            // load 이벤트 후에도 JS lazy-render 페이지는 DOM이 비어있을 수 있음
-            // 이미지(.view-padding div img) 또는 소설 텍스트(#novel_content) 중 하나가
-            // 나타날 때까지 최대 8초 폴링 (200ms 간격 × 40회)
-            await waitForContent(iframe, 8000, viewerCfg);
-            
-            // Captcha Detection
-            let isCaptcha = false;
-            let isCloudflare = false;
-            
-            try {
-                const iframeDoc = iframe.contentWindow.document;
-                console.log('[Captcha Debug] iframe URL:', iframe.contentWindow.location.href);
-                console.log('[Captcha Debug] iframe title:', iframeDoc.title);
-                
-                // Check for various captcha types
-                const hcaptcha = iframeDoc.querySelector('iframe[src*="hcaptcha"]');
-                const recaptcha = iframeDoc.querySelector('.g-recaptcha');
-                
-                // Gnuboard captcha (corrected selectors based on actual HTML)
-                const kcaptchaFieldset = iframeDoc.querySelector('fieldset#captcha, fieldset.captcha');
-                const kcaptchaImg = iframeDoc.querySelector('img.captcha_img, img[src*="kcaptcha_image.php"]');
-                const kcaptchaForm = iframeDoc.querySelector('form[action*="captcha_check.php"]');
-                const kcaptcha = kcaptchaFieldset || kcaptchaImg || kcaptchaForm;
-                
-                console.log('[Captcha Debug] hCaptcha:', !!hcaptcha);
-                console.log('[Captcha Debug] reCaptcha:', !!recaptcha);
-                console.log('[Captcha Debug] Gnuboard kCaptcha:', !!kcaptcha);
-                if (kcaptcha) {
-                    console.log('[Captcha Debug] - fieldset:', !!kcaptchaFieldset);
-                    console.log('[Captcha Debug] - img:', !!kcaptchaImg);
-                    console.log('[Captcha Debug] - form:', !!kcaptchaForm);
-                }
-                
-                isCaptcha = !!(hcaptcha || recaptcha || kcaptcha);
-                
-                // Cloudflare detection
-                const titleCheck = iframeDoc.title.includes('Just a moment');
-                const cfElement = iframeDoc.getElementById('cf-challenge-running');
-                const cfWrapper = iframeDoc.querySelector('.cf-browser-verification');
-                
-                console.log('[Captcha Debug] Cloudflare title check:', titleCheck);
-                console.log('[Captcha Debug] cf-challenge-running:', !!cfElement);
-                console.log('[Captcha Debug] cf-browser-verification:', !!cfWrapper);
-                
-                isCloudflare = titleCheck || !!cfElement || !!cfWrapper;
-                
-            } catch (e) {
-                console.warn('[Captcha Debug] CORS Error or Access Denied:', e.message);
-                // If CORS blocks us, check from outside
-                try {
-                    const iframeUrl = iframe.contentWindow.location.href;
-                    if (iframeUrl.includes('challenge') || iframeUrl.includes('captcha')) {
-                        console.warn('[Captcha Debug] URL contains captcha keyword!');
-                        isCaptcha = true;
-                    }
-                } catch (corsError) {
-                    console.warn('[Captcha Debug] Cannot access iframe URL due to CORS');
-                }
-            }
-            
-            if (isCaptcha || isCloudflare) {
-                console.warn('[Captcha] 감지됨! 사용자 조치 필요');
-                const logger = LogBox.getInstance();
-                logger.error('[Captcha] 캡차가 감지되었습니다. 해결 후 "재개" 버튼을 눌러주세요.');
-                await pauseForCaptcha(url);
-                logger.log('[Captcha] 해결 확인됨! 원본 주소로 다운로드 프레임 재개 중...', 'System');
-                
-                // 기존 다운로드용 iframe은 그대로 두고, 
-                // 원본 주소(url)를 다시 로드하여 처음부터 캡차 검사 단계를 정상적으로 통과하도록 재귀호출
-                await waitIframeLoad(iframe, url, viewerCfg);
-                resolve();
-            } else {
-                console.log('[Captcha Debug] No captcha detected');
-                resolve();
-            }
-        };
-        iframe.addEventListener('load', handler);
-        iframe.src = url;
-    });
 }
 
 /**
@@ -589,83 +480,6 @@ export async function scrollToLoad(iframeDoc, stallTimeoutMs = 20000, viewerCfg 
     await sleep(500);
 }
 
-// Pause execution until user resolves captcha
-export function pauseForCaptcha(targetUrl) {
-    return new Promise((resumeCallback) => {
-        const logger = LogBox.instance;
-        
-        // 1. 대시보드 팝업 열기 및 캡차 배너 표시
-        if (logger) {
-            logger.openDashboard();
-            logger.log(`[Captcha] ⚠️ 캡차 감지! 현재 탭에서 캡차를 해결한 후 자동으로 재개됩니다.`, 'error');
-        }
-
-        // 대시보드 팝업에 캡차 배너 주입
-        const showCaptchaBanner = () => {
-            if (!logger) return;
-            const doc = logger.popupWindow?.document;
-            if (!doc) return;
-            const existing = doc.getElementById('toki-captcha-banner');
-            if (existing) return;
-            const banner = doc.createElement('div');
-            banner.id = 'toki-captcha-banner';
-            banner.style.cssText = `
-                position: sticky; top: 0; z-index: 9999;
-                background: #c0392b; color: #fff;
-                padding: 12px 16px; font-size: 14px; font-weight: bold;
-                display: flex; justify-content: space-between; align-items: center;
-            `;
-            banner.innerHTML = `
-                <span>⚠️ 캡차 감지 — 원본 탭에서 캡차를 해결해 주세요</span>
-                <button id="toki-captcha-manual-resume" style="background:#fff;color:#c0392b;border:none;padding:6px 12px;border-radius:4px;cursor:pointer;font-weight:bold;">✅ 수동 재개</button>
-            `;
-            doc.body.prepend(banner);
-            doc.getElementById('toki-captcha-manual-resume').onclick = () => {
-                clearInterval(checkInterval);
-                banner.remove();
-                resumeCallback();
-            };
-        };
-
-        setTimeout(showCaptchaBanner, 300);
-
-        // 2. 현재 탭 포커스 (사용자 안내)
-        window.focus();
-
-        // 3. 백그라운드 폴링 — 대상 페이지 document를 직접 감시
-        const checkInterval = setInterval(() => {
-            try {
-                const captchaFieldset = document.querySelector('fieldset#captcha, fieldset.captcha');
-                const captchaImg = document.querySelector('img.captcha_img, img[src*="kcaptcha_image.php"]');
-                const captchaForm = document.querySelector('form[action*="captcha_check.php"]');
-                const hcaptcha = document.querySelector('iframe[src*="hcaptcha"]');
-                const recaptcha = document.querySelector('.g-recaptcha');
-                const cloudflare = document.querySelector('.cf-browser-verification');
-                const hasCaptcha = !!(captchaFieldset || captchaImg || captchaForm || hcaptcha || recaptcha || cloudflare);
-
-                if (!hasCaptcha) {
-                    clearInterval(checkInterval);
-                    if (logger) {
-                        const doc = logger.popupWindow?.document;
-                        doc?.getElementById('toki-captcha-banner')?.remove();
-                        logger.log('[Captcha] ✅ 해결 감지! 수집을 재개합니다.', 'success');
-                    }
-                    resumeCallback();
-                }
-            } catch(e) {
-                // 페이지 전환 등 — 해결된 것으로 간주
-                clearInterval(checkInterval);
-                if (logger) {
-                    const doc = logger.popupWindow?.document;
-                    doc?.getElementById('toki-captcha-banner')?.remove();
-                }
-                resumeCallback();
-            }
-        }, 1000);
-    });
-}
-
-
 // data: JSZip object OR Blob OR Promise<Blob>
 export async function saveFile(data, filename, type = 'local', extension = 'zip', metadata = {}) {
     const fullFileName = `${filename}.${extension}`;
@@ -687,6 +501,16 @@ export async function saveFile(data, filename, type = 'local', extension = 'zip'
     }
 
     if (type === 'local') {
+        // [v1.27.0] 저장 폴더를 지정했으면 그 폴더에 바로 저장하고, 안 되면 일반 다운로드로 저장
+        try {
+            const savedAs = await saveToFolder(fullFileName, content);
+            if (savedAs) {
+                console.log(`[Local] 지정한 폴더에 저장 완료 (${savedAs})`);
+                return true;
+            }
+        } catch (e) {
+            LogBox.getInstance().warn(`⚠️ 지정한 폴더에 저장하지 못해 일반 다운로드로 저장합니다: ${e.message}`, 'Local');
+        }
         console.log(`[Local] 다운로드 중... (${fullFileName})`);
         const link = document.createElement("a");
         link.href = URL.createObjectURL(content);
@@ -733,40 +557,6 @@ export async function saveFile(data, filename, type = 'local', extension = 'zip'
                 }
             });
         });
-    } else if (type === 'drive' || type === 'drive_kavita') {
-        const logger = LogBox.getInstance();
-        logger.log(`[Drive] 구글 드라이브 업로드 준비 중... (${fullFileName})`);
-        
-        try {
-            // Call separate GAS module
-            // metadata.folderName: Series Title (if provided), otherwise fallback to filename
-            const targetFolder = metadata.folderName || filename;
-            await uploadToGAS(content, targetFolder, fullFileName, metadata);
-            
-            logger.success(`[Drive] 업로드 완료: ${fullFileName}`);
-            // alert(`구글 드라이브 업로드 완료!\n${fullFileName}`); // Removed to prevent spam
-        } catch (e) {
-            console.error(e);
-            logger.error(`[Drive] 업로드 실패: ${e.message}`);
-            throw e;
-        }
-    }
-}
-
-/**
- * Blob으로부터 이미지의 가로/세로 크기를 추출 (비동기)
- * @param {Blob} blob 
- * @returns {Promise<{width: number, height: number}>}
- */
-export async function getImageDimensions(blob) {
-    try {
-        const bitmap = await createImageBitmap(blob);
-        const dimensions = { width: bitmap.width, height: bitmap.height };
-        bitmap.close(); // 메모리 해제
-        return dimensions;
-    } catch (e) {
-        console.warn('[Utils] Image dimensions extraction failed:', e);
-        return { width: 0, height: 0 };
     }
 }
 

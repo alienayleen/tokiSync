@@ -1,6 +1,5 @@
 import { waitForContent, scrollToLoad, sleep } from './utils.js';
 import { logger } from './logger.js';
-import { fetchNovelText } from './worker-controller.js';
 
 /**
  * 뷰어 페이지(또는 팝업 워커) 내에서 직접 데이터를 추출하는 범용 모듈
@@ -9,10 +8,9 @@ import { fetchNovelText } from './worker-controller.js';
  * @param {Object} parser 선택된 사이트의 GenericParser 인스턴스
  * @param {Object} siteInfo 사이트 메타데이터 (category 등)
  * @param {boolean} isStaticDoc XHR로 가져온 정적 HTML인지 여부
- * @param {string} episodeUrl 에피소드 URL (API 복호화 폴백용)
  * @returns {Promise<Object>} 추출 결과 { urls: string[], content: string, title: string, episodeTitle: string }
  */
-export async function extractEpisodeData(targetDoc, parser, siteInfo, isStaticDoc = false, episodeUrl = null) {
+export async function extractEpisodeData(targetDoc, parser, siteInfo, isStaticDoc = false) {
     const isNovel = (siteInfo.category === 'Novel' || siteInfo.category === 'novel');
     const viewerCfg = parser.rule.viewer || {};
 
@@ -27,15 +25,6 @@ export async function extractEpisodeData(targetDoc, parser, siteInfo, isStaticDo
     // 1. 소설 텍스트 추출 로직
     if (isNovel) {
         extractedData.content = parser.getNovelContent(targetDoc);
-
-        // [전략 B] DOM 추출 실패 + API 복호화 설정이 있는 경우 폴백 시도
-        if (!extractedData.content && viewerCfg.decryptApi && episodeUrl) {
-            logger.log('[Extractor] DOM 추출 실패 - API 복호화 폴백 시도...', 'Extractor');
-            extractedData.content = await fetchNovelText(episodeUrl, viewerCfg.decryptApi);
-            if (extractedData.content) {
-                logger.log('✅ API 복호화 폴백 성공', 'Extractor');
-            }
-        }
     } 
     // 2. 웹툰 이미지 추출 로직
     else {

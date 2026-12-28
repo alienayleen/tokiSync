@@ -6,9 +6,10 @@
 import { startSilentAudio, stopSilentAudio, isAudioRunning } from '../anti_sleep.js';
 import { getConfig, setConfig } from '../config.js';
 import { EventBus, EVT } from '../EventBus.js';
-import { getQueue, getQueueStats, getQueuePaused, TAB_ID } from '../queue.js';
+import { getQueue, getQueuePaused, TAB_ID } from '../queue.js';
 import { MenuModal } from './MenuModal.js';
 import styles from './ui.css';
+import dashboardStyles from './dashboard.css';
 
 export class LogBox {
     static instance = null;
@@ -40,13 +41,13 @@ export class LogBox {
         // ── EventBus 구독 등록 ───────────────────────────────
         if (!this.isEventRegistered) {
             this.isEventRegistered = true;
-            EventBus.on(EVT.NOTIFY_ERROR, ({ msg }) => {
-                if (this.popupWindow && !this.popupWindow.closed) {
-                    this.popupWindow.alert(msg);
-                } else {
-                    alert(msg);
-                }
-            });
+            EventBus.on(EVT.NOTIFY_ERROR, ({ msg, urgent }) => this.notify(msg, urgent));
+
+            // [v1.27.0] 새로고침·이동으로 이 페이지가 사라지면 대시보드도 닫음.
+            //   (남겨 두면 아무 버튼도 듣지 않는 창이 쌓이고, 다시 열 때마다 새 창이 떴음)
+            if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+                window.addEventListener('pagehide', () => this.hide());
+            }
 
             EventBus.on(EVT.LOG, ({ msg, tag, level }) => {
                 if (level === 'error') {
@@ -63,11 +64,18 @@ export class LogBox {
             });
 
             EventBus.on(EVT.UPDATE_PROGRESS, () => {
-                this.updateProgressUI();
+                // [v1.27.0] 신호가 몰려도 0.25초에 한 번만 그림
+                if (this._progressTimer || !this.popupWindow || this.popupWindow.closed) return;
+                this._progressTimer = setTimeout(() => {
+                    this._progressTimer = null;
+                    this.updateProgressUI();
+                }, 250);
             });
 
             // ── 신규 대시보드 상태 제어 이벤트 구독 ───────────────────
             EventBus.on(EVT.OPEN_DASHBOARD, (payload) => {
+                // keep: 이미 열려 있으면 앞으로 끌어오지 않음
+                if (payload && payload.keep && this.isOpen()) return;
                 this.openDashboard(payload ? payload.defaultTab : undefined);
             });
 
@@ -80,6 +88,72 @@ export class LogBox {
             });
         }
         // ─────────────────────────────────────────────────────
+    }
+
+    isOpen() {
+        return !!this.popupWindow && !this.popupWindow.closed;
+    }
+
+    /**
+     * 사용자에게 알림. 대시보드가 열려 있으면 창을 띄우지 않고 대시보드 위쪽에 표시함
+     * @param {boolean} urgent 캡차·팝업 차단처럼 사용자가 바로 움직여야 하는 경우: 알림창도 띄움
+     */
+    notify(msg, urgent = false) {
+        const box = this.isOpen() ? this.popupWindow.document.getElementById('toki-notices') : null;
+        if (box) {
+            const doc = this.popupWindow.document;
+            Array.from(box.children).filter(el => el.firstChild.textContent === msg).forEach(el => el.remove());
+            const row = doc.createElement('div');
+            row.className = 'toki-notice';
+            const text = doc.createElement('span');
+            text.textContent = msg;
+            const close = doc.createElement('button');
+            close.className = 'toki-btn is-small';
+            close.textContent = '확인';
+            close.onclick = () => row.remove();
+            row.append(text, close);
+            box.prepend(row);
+            while (box.childElementCount > 3) box.lastElementChild.remove();
+            if (urgent) this.popupWindow.alert(msg);
+            return;
+        }
+        // 대시보드가 닫혀 있을 때 같은 알림이 연달아 뜨지 않게 함
+        const now = Date.now();
+        if (this._lastAlert && this._lastAlert.msg === msg && now - this._lastAlert.at < 60000) return;
+        this._lastAlert = { msg, at: now };
+        if (typeof alert === 'function') alert(msg);
+    }
+
+    /** 창 위치: 마지막으로 둔 자리. 없으면 오른쪽에 뜨는 수집 창(폭 400) 바로 왼쪽 */
+    _windowRect() {
+        const sc = window.screen || {};
+        const availW = sc.availWidth || sc.width || 1920;
+        const availH = sc.availHeight || sc.height || 1080;
+        const availL = sc.availLeft || 0;
+        const availT = sc.availTop || 0;
+        let saved = null;
+        try { saved = typeof GM_getValue !== 'undefined' ? GM_getValue('TOKI_DASHBOARD_RECT', null) : null; } catch (e) {}
+        const width = Math.min(Math.max(saved?.width || 540, 360), availW);
+        const height = Math.min(Math.max(saved?.height || 760, 420), availH - 60);
+        const clamp = (v, min, max) => Math.round(Math.max(min, Math.min(v, Math.max(min, max))));
+        return {
+            width, height,
+            left: clamp(saved?.left ?? availL + availW - 450 - 20 - width, availL, availL + availW - width),
+            top: clamp(saved?.top ?? availT + 60, availT, availT + availH - height)
+        };
+    }
+
+    _saveWindowRect() {
+        try {
+            const w = this.popupWindow;
+            // 규칙 편집기 때문에 넓힌 크기는 기억하지 않음
+            if (!w || w.outerWidth > 900 || typeof GM_setValue === 'undefined') return;
+            const rect = { width: w.innerWidth, height: w.innerHeight, left: w.screenX, top: w.screenY };
+            const key = JSON.stringify(rect);
+            if (key === this._lastRect) return;
+            this._lastRect = key;
+            GM_setValue('TOKI_DASHBOARD_RECT', rect);
+        } catch (e) {}
     }
 
     openDashboard(defaultTab = '') {
@@ -101,13 +175,7 @@ export class LogBox {
 
         console.log('[TokiSync UI] 🛡️ 가상 팝업 대시보드 기동 (DOM 오염 차단)');
         
-        const width = 1200;
-        const height = 850;
-        const screenWidth = window.screen ? window.screen.width : 1920;
-        const screenHeight = window.screen ? window.screen.height : 1080;
-        const left = (screenWidth - width) / 2;
-        const top = (screenHeight - height) / 2;
-        
+        const { width, height, left, top } = this._windowRect();
         try {
             this.popupWindow = window.open(
                 "", 
@@ -129,30 +197,18 @@ export class LogBox {
         }
 
         const doc = this.popupWindow.document;
-        doc.title = "⚡ TokiSync Dashboard";
+        doc.title = 'TokiSync';
 
         // Inject Stylesheet
         const style = doc.createElement('style');
-        style.innerHTML = styles;
+        style.innerHTML = `${styles}\n${dashboardStyles}`;
         doc.head.appendChild(style);
 
         // Body reset — 대시보드 독립 페이지 레이아웃 고정
         const bodyReset = doc.createElement('style');
         bodyReset.innerHTML = `
             *, *::before, *::after { box-sizing: border-box; }
-            html, body {
-                margin: 0; padding: 0;
-                width: 100vw; height: 100vh;
-                background: #1a1a2e;
-                color: #e0e0e0;
-                font-family: 'Segoe UI', system-ui, sans-serif;
-                font-size: 14px;
-                overflow: hidden;
-            }
-            #toki-dashboard-popup {
-                padding: 0;
-                height: 100vh;
-            }
+            html, body { margin: 0; padding: 0; height: 100%; background: #f2f4f6; overflow: hidden; }
         `;
         doc.head.appendChild(bodyReset);
 
@@ -267,6 +323,13 @@ export class LogBox {
         this.startProgressSync();
     }
 
+    /** 내용이 바뀐 때만 다시 그림 (같은 목록을 매초 새로 만들어 느려지고 버튼 클릭이 씹히던 문제 방지) */
+    _setHtml(el, html) {
+        if (el.__tokiHtml === html) return;
+        el.innerHTML = html;
+        el.__tokiHtml = html;
+    }
+
     updateProgressUI() {
         if (!this.popupWindow || this.popupWindow.closed || !this.popupWindow.document) return;
 
@@ -278,77 +341,52 @@ export class LogBox {
         const listEl = doc.getElementById('toki-progress-workers-list');
         const queueListEl = doc.getElementById('toki-progress-queue-list');
         const queueSection = doc.getElementById('toki-progress-queue-section');
+        const sectionHeader = doc.getElementById('toki-queue-section-header');
 
         if (queue.length === 0) {
-            const textEl = doc.getElementById('toki-progress-overall-text');
-            const barEl = doc.getElementById('toki-progress-overall-bar');
-            
-            if (textEl) textEl.textContent = `진행률: 0% (0 / 0)`;
-            if (barEl) barEl.style.width = `0%`;
-            
+            doc.title = 'TokiSync';
+            if (sectionHeader) sectionHeader.style.display = 'none';
             if (listEl) {
-                listEl.innerHTML = `
+                this._setHtml(listEl, `
                     <div class="toki-empty-queue-msg">
-                        <span>💡 수집 대기열이 비어 있습니다.</span>
-                        <p>작품 목록에서 다운로드할 화를 체크하고 다운로드 정책에 따라 다운로드를 클릭해 주세요.</p>
+                        <b>받고 있는 작품이 없습니다</b>
+                        <p>"받기" 탭에서 시작하면 여기에 회차별 진행 상황이 나옵니다.</p>
                     </div>
-                `;
+                `);
             }
             if (queueSection) queueSection.style.display = 'none';
-            const dlActions = doc.getElementById('toki-download-actions');
             const inlineProgress = doc.getElementById('toki-inline-progress');
-            if (dlActions) dlActions.style.display = 'block';
             if (inlineProgress) inlineProgress.style.display = 'none';
             return;
         }
 
         progressContainer.style.display = 'block';
         if (queueSection) queueSection.style.display = 'block';
+        if (sectionHeader) sectionHeader.style.display = 'flex';
 
-        const stats = getQueueStats();
+        const esc = (t) => String(t ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+        const stats = { total: queue.length, pending: 0, processing: 0, completed: 0, failed: 0 };
+        queue.forEach(item => { if (stats[item.status] !== undefined) stats[item.status]++; });
         const overallPercent = stats.total > 0 ? Math.round(((stats.completed + stats.failed) / stats.total) * 100) : 0;
 
-        // 전체 진행도 갱신
-        const textEl = doc.getElementById('toki-progress-overall-text');
-        const barEl = doc.getElementById('toki-progress-overall-bar');
-        const pauseBtn = doc.getElementById('toki-btn-queue-pause');
         const isPaused = getQueuePaused();
-        
-        if (textEl) {
-            const pauseText = isPaused ? ' ⏸️ [일시 정지됨]' : '';
-            textEl.textContent = `진행률: ${overallPercent}% (${stats.completed + stats.failed} / ${stats.total})${pauseText}`;
-        }
-        
-        if (barEl) {
-            barEl.style.width = `${overallPercent}%`;
-            if (isPaused) {
-                barEl.classList.add('toki-progress-bar-paused');
-            } else {
-                barEl.classList.remove('toki-progress-bar-paused');
-            }
-        }
-
-        if (pauseBtn) {
-            pauseBtn.textContent = isPaused ? '▶️ 재개' : '⏸️ 일시 정지';
-            pauseBtn.title = isPaused ? '재개하기 (Resume)' : '일시 정지 (Pause)';
-        }
 
         // 개별 활성 팝업(Worker) 진행 상황 렌더링
         if (listEl) {
             const activeWorkers = queue.filter(item => item.status === 'processing');
-            listEl.innerHTML = activeWorkers.map(item => {
+            this._setHtml(listEl, activeWorkers.map(item => {
                 let stageName = '다운로드 중';
                 if (item.stage === 'STAGE_INIT') stageName = '초기화';
                 else if (item.stage === 'STAGE_DOM_READY') stageName = '대기';
                 else if (item.stage === 'STAGE_SCROLLING') stageName = '스크롤';
                 else if (item.stage === 'STAGE_PARSING') stageName = '파싱';
                 else if (item.stage === 'STAGE_DOWNLOADING') stageName = '다운로드';
-                else if (item.stage === 'STAGE_UPLOADING') stageName = '업로드';
+                else if (item.stage === 'STAGE_UPLOADING') stageName = '저장 준비';
 
                 return `
                     <div class="toki-worker-progress-item">
                         <div class="toki-worker-info">
-                            <span class="toki-worker-title">${item.episodeTitle}</span>
+                            <span class="toki-worker-title">${esc(item.episodeTitle)}</span>
                             <span class="toki-worker-stage">${stageName} (${item.progressPercent}%)</span>
                         </div>
                         <div class="toki-worker-bar-bg">
@@ -356,12 +394,12 @@ export class LogBox {
                         </div>
                     </div>
                 `;
-            }).join('');
+            }).join(''));
         }
 
         // 대기열 목록 렌더링
         if (queueListEl) {
-            queueListEl.innerHTML = queue.map(item => {
+            this._setHtml(queueListEl, queue.map(item => {
                 let badgeClass = 'toki-badge-pending';
                 let statusText = '대기';
                 if (item.status === 'processing') {
@@ -382,62 +420,40 @@ export class LogBox {
                     else if (item.stage === 'STAGE_SCROLLING') stageText = '스크롤';
                     else if (item.stage === 'STAGE_PARSING') stageText = '파싱중';
                     else if (item.stage === 'STAGE_DOWNLOADING') stageText = '받는중';
-                    else if (item.stage === 'STAGE_UPLOADING') stageText = '업로드';
+                    else if (item.stage === 'STAGE_UPLOADING') stageText = '저장중';
                     stageText = ` [${stageText}]`;
                 }
 
-                const errorTitle = item.errorMsg ? ` title="${item.errorMsg}" style="cursor: help;"` : '';
+                const errorTitle = item.errorMsg ? ` title="${esc(item.errorMsg)}" style="cursor: help;"` : '';
 
                 return `
                     <div class="toki-queue-list-item" data-id="${item.id}">
                         <div class="toki-queue-item-meta">
                             <span class="toki-badge ${badgeClass}"${errorTitle}>${statusText}${stageText}</span>
-                            <span class="toki-queue-item-title" title="${item.episodeTitle}">${item.episodeTitle}</span>
+                            <span class="toki-queue-item-title" title="${esc(item.episodeTitle)}">${esc(item.episodeTitle)}</span>
                         </div>
-                        <span class="toki-queue-item-delete" title="수집 대기열에서 제거" data-id="${item.id}">❌</span>
+                        <button class="toki-queue-item-delete" title="대기열에서 빼기" aria-label="대기열에서 빼기" data-id="${item.id}">×</button>
                     </div>
                 `;
-            }).join('');
+            }).join(''));
         }
 
-        // [v1.21.9] 다운로드 탭 인라인 진행 상태 업데이트 및 버튼 가시성 제어
-        const dlActions = doc.getElementById('toki-download-actions');
+        // 위쪽 진행 막대 (모든 탭 공통)
         const inlineProgress = doc.getElementById('toki-inline-progress');
-        
-        if (dlActions && inlineProgress) {
-            const hasActiveTasks = queue.some(item => item.status === 'processing' || item.status === 'pending');
-            if (hasActiveTasks) {
-                dlActions.style.display = 'block';
-                inlineProgress.style.display = 'block';
-                
-                const inlineText = doc.getElementById('toki-inline-text');
-                const inlinePercent = doc.getElementById('toki-inline-percent');
-                const inlineBar = doc.getElementById('toki-inline-bar');
-                const inlinePause = doc.getElementById('toki-inline-pause');
-                
-                if (inlineText) {
-                    const pauseText = isPaused ? ' ⏸️ [일시 정지됨]' : '';
-                    inlineText.textContent = `진행률: ${overallPercent}% (${stats.completed + stats.failed} / ${stats.total})${pauseText}`;
-                }
-                if (inlinePercent) {
-                    inlinePercent.textContent = `${overallPercent}%`;
-                }
-                if (inlineBar) {
-                    inlineBar.style.width = `${overallPercent}%`;
-                    if (isPaused) {
-                        inlineBar.classList.add('toki-progress-bar-paused');
-                    } else {
-                        inlineBar.classList.remove('toki-progress-bar-paused');
-                    }
-                }
-                if (inlinePause) {
-                    inlinePause.innerHTML = isPaused ? '<span>▶️ 재개</span>' : '<span>⏸️ 일시 정지</span>';
-                }
-            } else {
-                dlActions.style.display = 'block';
-                inlineProgress.style.display = 'none';
-            }
-        }
+        if (!inlineProgress) return;
+        const hasActiveTasks = stats.processing + stats.pending > 0;
+        inlineProgress.style.display = hasActiveTasks ? 'block' : 'none';
+        const done = stats.completed + stats.failed;
+        doc.title = hasActiveTasks ? `${isPaused ? '일시 정지' : '받는 중'} ${done}/${stats.total} - TokiSync` : 'TokiSync';
+        if (!hasActiveTasks) return;
+        const current = queue.find(item => item.status === 'processing');
+        doc.getElementById('toki-inline-text').textContent = isPaused ? '일시 정지됨'
+            : (current ? `받는 중: ${current.episodeTitle}` : '다음 회차를 기다리는 중');
+        doc.getElementById('toki-inline-percent').textContent = `${done} / ${stats.total}화`;
+        const bar = doc.getElementById('toki-inline-bar');
+        bar.style.width = `${overallPercent}%`;
+        bar.classList.toggle('toki-progress-bar-paused', isPaused);
+        doc.getElementById('toki-inline-pause').textContent = isPaused ? '다시 시작' : '일시 정지';
     }
 
     static getInstance() {
@@ -490,7 +506,7 @@ export class LogBox {
             'error': 4,
             'critical': 4
         };
-        const currentLogLevel = getConfig().logLevel || 'info';
+        const currentLogLevel = config.logLevel || 'info';
         const currentPriority = LEVEL_PRIORITY[currentLogLevel] || 2;
         const msgPriority = LEVEL_PRIORITY[type] || 1;
 
@@ -521,6 +537,8 @@ export class LogBox {
                 }
                 
                 logContentEl.appendChild(li);
+                // 화면의 로그도 메모리와 같은 개수까지만 유지 (오래 켜 두면 계속 쌓여 느려지던 문제)
+                while (logContentEl.childElementCount > this.MAX_LOGS) logContentEl.firstElementChild.remove();
                 
                 setTimeout(() => {
                     logContentEl.scrollTop = logContentEl.scrollHeight;
@@ -534,13 +552,16 @@ export class LogBox {
     }
 
     critical(msg, context = '') {
-        this.openDashboard();
         this.log(msg, 'critical', context);
+        this.notify(msg);
     }
 
+    // [v1.27.0] 오류가 날 때마다 대시보드를 새로 열거나 앞으로 끌어오지 않고, 로그 탭에 빨간 점으로 표시함
     error(msg, context = '') {
-        this.openDashboard();
         this.log(msg, 'error', context);
+        if (!this.isOpen()) return;
+        const tab = this.popupWindow.document.querySelector('.toki-tab-btn[data-tab="logs"]');
+        if (tab && !tab.classList.contains('active')) tab.classList.add('has-error');
     }
 
     warn(msg, context = '') {
@@ -604,6 +625,7 @@ export class LogBox {
         this.syncIntervalId = setInterval(() => {
             if (this.popupWindow && !this.popupWindow.closed) {
                 this.updateProgressUI();
+                this._saveWindowRect(); // 닫히는 순간에는 저장이 유실될 수 있어 열려 있는 동안 저장
             } else {
                 this.stopProgressSync();
             }

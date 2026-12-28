@@ -647,9 +647,10 @@ export function initWorkerExtractor() {
                         }
 
                         // 2. 일반 환경 Fallback 폴링 가동
+                        //    저장소 변경 알림을 쓸 수 있으면 놓친 경우만 대비해 3초에 한 번만 확인
                         fallbackInterval = setInterval(() => {
                             checkStateAndClose(getQueue());
-                        }, 500);
+                        }, stateListenerId ? 3000 : 500);
                     }
                 }, `worker_ack_${queueId}`);
 

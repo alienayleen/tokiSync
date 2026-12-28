@@ -18,10 +18,10 @@ try {
     originalContent = fs.readFileSync(uiJsPath, 'utf8');
     fs.writeFileSync(backupPath, originalContent, 'utf8');
 
-    // import styles from './ui.css'; 라인을 const styles = ''; 로 임시 치환
+    // import styles from './ui.css'; 같은 CSS import를 빈 문자열로 임시 치환
     const modifiedContent = originalContent.replace(
-        /import styles from '\.\/ui\.css';/g,
-        "const styles = '';"
+        /import (\w+) from '\.\/\w+\.css';/g,
+        "const $1 = '';"
     );
 
     fs.writeFileSync(uiJsPath, modifiedContent, 'utf8');

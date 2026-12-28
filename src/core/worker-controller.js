@@ -1,14 +1,12 @@
 /**
  * tokiSync - Unified Worker Controller
- * Manages single popup lifecycle and IPC routing for sequential download mode.
+ * 수집 창(팝업) 연결과 결과 저장을 담당합니다. 대기열 상태는 이 모듈(부모 탭)만 바꿉니다.
  */
 
-import { fetchNovelTextViaApi } from './novel-decryptor.js';
-import { registerIpcListener, sendToWorker, registerWorkerOrigin, removeWorkerOrigin, validateNonce } from './ipc-broker.js';
-import { updateQueueItem, WORKER_STAGE, activeWorkers, getQueue, runSchedulerOnce, getQueuePaused, setQueuePaused, _activeProcessing, TAB_ID, removeSeriesFromQueue } from './queue.js';
+import { registerIpcListener, sendToWorker, registerWorkerOrigin, removeWorkerOrigin } from './ipc-broker.js';
+import { updateQueueItem, touchQueueItem, withSharedData, WORKER_STAGE, activeWorkers, getQueue, runSchedulerOnce, getQueuePaused, setQueuePaused, _activeProcessing, TAB_ID, removeSeriesFromQueue } from './queue.js';
 import { EventBus, EVT } from './EventBus.js';
 import { getConfig, SLEEP_MULTIPLIERS } from './config.js';
-import { refreshCacheAfterUpload } from './gas.js';
 import { EpubBuilder } from './epub.js';
 import { CbzBuilder } from './cbz.js';
 import { TxtBuilder } from './txt.js';
@@ -17,13 +15,6 @@ import { getMergeSession, storeMergeEpisode, scheduleMergeCheck, installMergeWat
 import { continueChain } from './chain.js';
 import { stripSiteBrand, stripSiteBrandFromFilename, cleanEpisodeTitle, isGenericEpisodeTitle } from './title-clean.js';
 import { reportPacingSuccess, reportBlockSignal } from './pacing.js';
-
-// Reference for the single worker popup (used in sequential mode)
-let activeWorkerRef = null;
-
-// Security: Current session nonce for single worker mode
-let activeWorkerNonce = null;
-let activeWorkerId = null;
 
 // 🧠 인메모리 수집 콘텐츠 데이터 캐시 (GM Storage 512KB 용량 초과 및 ArrayBuffer 직렬화 실패 원천 차단)
 const extractedDataCache = new Map();
@@ -46,351 +37,13 @@ const readyWaiting = new Set();        // 안전 대기 중인 회차 ID
 const readyNoticeShown = new Set();    // "시작하지 않은 이유" 안내를 이미 띄운 회차 ID
 const stallNoticeShown = new Set();    // "25초째 연결 신호 없음" 안내를 이미 띄운 (회차ID_시작시각)
 let lastUnmatchedNoticeAt = 0;
+const lastProgressLog = new Map();     // 회차ID → 마지막으로 로그에 남긴 진행 단계
 
 // Security: Batch worker nonce tracking (queueId -> nonce)
 const batchWorkerNonces = new Map();
 
 /**
- * Close active single worker popup window
- */
-export function closeActiveWorker() {
-    if (activeWorkerRef && !activeWorkerRef.closed) {
-        console.log('[WorkerController] 단일 워커 팝업 세션 수동 폐쇄');
-        activeWorkerRef.close();
-    }
-    // Security: Clean up nonce and origin registration
-    if (activeWorkerId) {
-        activeWorkers.delete(activeWorkerId);
-        removeWorkerOrigin(activeWorkerId, activeWorkerNonce);
-        activeWorkerId = null;
-    }
-    activeWorkerNonce = null;
-    activeWorkerRef = null;
-}
-
-/**
- * Run a single collection attempt via the Worker Popup
- */
-async function fetchMediaViaWorkerSingleAttempt(episodeUrl, targetType = 'novel', config = {}) {
-    const timeoutDuration = config.timeout || 45000;
-
-    return new Promise((resolve) => {
-        let timeoutId = null;
-        let handshakeTimeoutId = null;
-        let cleanupIpc = null;
-        let livenessInterval = null;
-        const queueId = config.queueId || `${location.pathname.split('/')[2] || '0'}_${location.pathname.split('/')[3] || '0'}`;
-
-        const cleanup = () => {
-            if (cleanupIpc) { cleanupIpc(); cleanupIpc = null; }
-            if (timeoutId) { clearTimeout(timeoutId); timeoutId = null; }
-            if (handshakeTimeoutId) { clearTimeout(handshakeTimeoutId); handshakeTimeoutId = null; }
-            if (livenessInterval) { clearInterval(livenessInterval); livenessInterval = null; }
-        };
-
-        const handleSuccess = async (payload, sourceWindow) => {
-            cleanup();
-
-            // Security: Invalidate session nonce after successful completion
-            if (activeWorkerId) {
-                removeWorkerOrigin(activeWorkerId, activeWorkerNonce);
-                activeWorkerId = null;
-            }
-            activeWorkerNonce = null;
-
-            // 즉각 ACK 응답 전송 (자식이 안전하게 종료하도록 피드백)
-            if (sourceWindow && !sourceWindow.closed) {
-                try {
-                    sendToWorker(sourceWindow, 'IPC_ACK', { queueId });
-                } catch (ackErr) {
-                    console.warn('[WorkerController] ACK 전송 실패 (무시):', ackErr);
-                }
-            }
-
-            // WAF Jitter 대기
-            const localCfg = getConfig();
-            const localMultiplier = SLEEP_MULTIPLIERS[localCfg.sleepMode] || SLEEP_MULTIPLIERS.cautious;
-            const jitterDelay = (1500 + Math.random() * 1000) * localMultiplier;
-            const delaySec = (jitterDelay / 1000).toFixed(1);
-            console.log(`[WorkerController] WAF 지터 대기 (${delaySec}초)...`);
-            EventBus.emit(EVT.LOG, {
-                msg: `[단일] ⏳ [대기] 다음 화 이동 전 안전 슬립 중... (${delaySec}초)`,
-                tag: 'Queue:Single',
-                level: 'info'
-            });
-            await new Promise(r => setTimeout(r, jitterDelay));
-
-            // 데이터와 함께 성공 상태 반환
-            resolve({
-                success: true,
-                content: payload.content || null,
-                images: payload.images || null
-            });
-        };
-
-        let isSingleReadyHandled = false;
-
-        // Register consolidated IPC Listener
-        cleanupIpc = registerIpcListener(async (msg) => {
-            const { type, payload, sourceEvent } = msg;
-            const sourceWindow = sourceEvent?.source || activeWorkerRef;
-
-            // 1. Handshake Ready Received ➡️ Inject Action Instructions (중복 하트비트 3회 반복 유입 차단 가드)
-            if (type === 'WORKER_READY') {
-                if (isSingleReadyHandled) return;
-                isSingleReadyHandled = true;
-
-                if (handshakeTimeoutId) {
-                    console.log('[WorkerController] 🎉 단일 워커 핸드셰이킹 성공 (30초 세이프티 해제)');
-                    clearTimeout(handshakeTimeoutId);
-                    handshakeTimeoutId = null;
-                }
-
-                if (activeWorkerRef && !activeWorkerRef.closed) {
-                    if (queueId) updateQueueItem(queueId, { lastActivity: Date.now() });
-                    const localCfg = getConfig();
-                    const localMultiplier = SLEEP_MULTIPLIERS[localCfg.sleepMode] || SLEEP_MULTIPLIERS.cautious;
-                    const initialDelay = 3000 * localMultiplier;
-
-                    console.log(`[WorkerController] 📢 READY 수신 ➡️ 안전 대기 기동 (${(initialDelay/1000).toFixed(1)}초)...`);
-                    EventBus.emit(EVT.LOG, {
-                        msg: `⏳ 새 에피소드 연결 성공 ➡️ 안전 대기 중... (${(initialDelay/1000).toFixed(1)}초)`,
-                        tag: 'Queue:Single',
-                        level: 'info'
-                    });
-
-                    await new Promise(r => setTimeout(r, initialDelay));
-
-                    if (activeWorkerRef && !activeWorkerRef.closed) {
-                        console.log(`[WorkerController] 📢 안전 대기 완료 ➡️ 지시 주입 (유형: ${targetType})`);
-                        sendToWorker(activeWorkerRef, 'START_EXTRACTION', {
-                            queueId: queueId,
-                            targetType: targetType,
-                            seriesTitle: config.seriesTitle || 'UnknownSeries',
-                            rootFolder: config.rootFolder || config.seriesTitle || 'UnknownSeries',
-                            episodeTitle: config.episodeTitle || 'UnknownEpisode',
-                            episodeNum: config.episodeNum || '0000',
-                            folderId: config.folderId || '',
-                            destination: config.destination || 'local',
-                            novelFormat: config.novelFormat || 'epub',
-                            matchedRule: config.matchedRule || {},
-                            protocolDomain: config.protocolDomain || window.location.origin,
-                            scanSpeedMultiplier: config.scanSpeedMultiplier || 1.0,
-                            speedMultiplier: localMultiplier, // 속도 배율 전달
-                            localNameTemplate: config.localNameTemplate || "{number:4} - {title}",
-                            sessionNonce: activeWorkerNonce // Security: session token for IPC validation
-                        }, activeWorkerNonce);
-                    }
-                }
-            }
-
-            // 2. CAPTCHA detected ➡️ Extend timeout to 5 minutes
-            if (type === 'CAPTCHA_DETECTED') {
-                console.warn('[WorkerController] ⚠️ 캡차/CF 감지 ➡️ 타임아웃 5분으로 확장');
-                reportBlockSignal('캡차(보안 확인) 화면 감지');
-                if (timeoutId) {
-                    clearTimeout(timeoutId);
-                    timeoutId = setTimeout(() => {
-                        cleanup();
-                        console.error('[WorkerController] 캡차 타임아웃 (5분)');
-                        closeActiveWorker();
-                        resolve({ success: false });
-                    }, 300000);
-                }
-            }
-
-            // 3. Child Progress reporting ➡️ Forward to logger
-            if (type === 'WORKER_PROGRESS') {
-                const { percent, stage } = payload;
-                
-                let stageText = '대기 중';
-                if (stage === WORKER_STAGE.DOM_READY) stageText = '페이지 로딩';
-                else if (stage === WORKER_STAGE.SCROLLING) stageText = '스크롤 스캔';
-                else if (stage === WORKER_STAGE.PARSING) stageText = '미디어 파싱';
-                else if (stage === WORKER_STAGE.DOWNLOADING) stageText = '다운로드';
-                else if (stage === WORKER_STAGE.UPLOADING) stageText = '데이터 전송';
-                else if (stage === WORKER_STAGE.COMPLETED) stageText = '완료';
-
-                EventBus.emit(EVT.LOG, {
-                    msg: `[${config.episodeTitle || '에피소드'}] -> ${stageText} (${Math.round(percent)}%)`,
-                    tag: 'Downloader:Single',
-                    level: 'info'
-                });
-            }
-
-            // 3-1. Child Custom Log reporting ➡️ Forward to logger
-            if (type === 'WORKER_LOG') {
-                const { msg, level } = payload || {};
-                EventBus.emit(EVT.LOG, {
-                    msg: msg,
-                    tag: 'Worker:Single',
-                    level: level || 'info'
-                });
-            }
-
-            // 4. Task completed successfully via standard postMessage
-            if (type === 'TASK_COMPLETED' && payload?.queueId === queueId) {
-                console.log('[WorkerController] TASK_COMPLETED 수신완료 (표준 채널)');
-                await handleSuccess(payload, sourceWindow);
-            }
-
-            // 5. Task completed with GM Storage Fallback (크로스도메인 2중 폴백)
-            if (type === 'TASK_COMPLETED_FALLBACK' && payload?.queueId === queueId) {
-                console.log('[WorkerController] TASK_COMPLETED_FALLBACK 수신완료 (GM Storage 채널)');
-                const key = `tokisync_fallback_${queueId}`;
-                const rawPayload = GM_getValue(key);
-                if (rawPayload) {
-                    GM_deleteValue(key); // 즉각 파기
-                    await handleSuccess(rawPayload, sourceWindow);
-                } else {
-                    console.error('[WorkerController] GM Storage 폴백 데이터를 읽지 못했습니다.');
-                    cleanup();
-                    resolve({ success: false });
-                }
-            }
-
-            // 6. Task failed with error
-            if (type === 'TASK_FAILED' && payload?.queueId === queueId) {
-                cleanup();
-                console.error(`[WorkerController] 자식 워커가 에러를 보고함: ${payload.errorMsg}`);
-                resolve({ success: false, errorMsg: payload.errorMsg });
-            }
-        }, `single_attempt_${queueId}`);
-
-        // Liveness Guard
-        livenessInterval = setInterval(() => {
-            if (activeWorkerRef && activeWorkerRef.closed) {
-                console.warn('[WorkerController] ⚠️ 단일 워커 팝업 수동 종료 감지 (즉시 예외 복구)');
-                cleanup();
-                closeActiveWorker();
-                resolve({ success: false });
-            }
-        }, 1000);
-
-        // 30s Handshake Safety
-        handshakeTimeoutId = setTimeout(() => {
-            cleanup();
-            console.error('[WorkerController] ⚠️ 30초 핸드셰이킹 타임아웃 (리다이렉션 차단 의심)');
-            closeActiveWorker();
-            resolve({ success: false });
-        }, 30000);
-
-        // General Timeout
-        timeoutId = setTimeout(() => {
-            cleanup();
-            console.error(`[WorkerController] 수집 타임아웃 (${timeoutDuration / 1000}초)`);
-            closeActiveWorker();
-            resolve({ success: false });
-        }, timeoutDuration);
-
-        // Start clean single worker Popup window
-        try {
-            closeActiveWorker();
-            console.log('[WorkerController] 신규 단일 워커 팝업 기동:', episodeUrl);
-            const singleWorkerName = `tokisync_single_${queueId}`.replace(/[^a-zA-Z0-9_]/g, '');
-            activeWorkerRef = window.open(
-                episodeUrl,
-                singleWorkerName,
-                'width=400,height=600,left=0,top=0,noopener=false,scrollbars=yes,resizable=yes'
-            );
-            if (!activeWorkerRef) {
-                throw new Error('브라우저 팝업 차단이 감지되었습니다.');
-            }
-            // Security: Register worker origin and generate session nonce
-            activeWorkerId = queueId;
-            activeWorkers.set(activeWorkerId, activeWorkerRef);
-            activeWorkerNonce = registerWorkerOrigin(activeWorkerId, 'null'); // about:blank popups have origin="null"
-            console.log(`[WorkerController] 보안 세션 논스 생성 완료 (ID: ${activeWorkerId})`);
-        } catch (err) {
-            cleanup();
-            console.error('[WorkerController] 워커 팝업 기동 실패:', err);
-            closeActiveWorker();
-            alert(`[TokiSync 팝업 차단 알림]\n\n브라우저 주소창 우측에서 [팝업 및 리다이렉트 항상 허용]으로 설정해 주셔야 합니다.\n(오류: ${err.message})`);
-            resolve({ success: false });
-        }
-    });
-}
-
-/**
- * Manage retries for worker popup collection
- */
-async function fetchMediaViaWorker(episodeUrl, targetType = 'novel', config = {}) {
-    const MAX_RETRIES = 3;
-
-    for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-        console.log(`[WorkerController] 🚀 수집 시도 (${attempt}/${MAX_RETRIES}) — URL: ${episodeUrl}`);
-
-        if (attempt > 1) {
-            console.warn('[WorkerController] ⚠️ 이전 시도 실패 — 워커 세션 재설정');
-            closeActiveWorker();
-            await new Promise(r => setTimeout(r, 1500));
-        }
-
-        try {
-            const result = await fetchMediaViaWorkerSingleAttempt(episodeUrl, targetType, config);
-            if (result.success) {
-                console.log(`[WorkerController] 🎉 수집 성공 (${attempt}/${MAX_RETRIES})`);
-                return result; // 리턴된 데이터 세트 반환 ({ success: true, content, images })
-            }
-            console.warn(`[WorkerController] ⚠️ 수집 실패 (${attempt}/${MAX_RETRIES}) — 작업 불완성`);
-        } catch (err) {
-            console.error(`[WorkerController] ❌ 수집 예외 (${attempt}/${MAX_RETRIES}):`, err);
-        }
-    }
-
-    console.error(`[WorkerController] 🛑 총 ${MAX_RETRIES}회 전부 실패 — URL: ${episodeUrl}`);
-    return { success: false };
-}
-
-// =============================================================
-// 공개 진입점 (Gateway) — downloader.js 전용
-// =============================================================
-
-/**
- * 소설 본문 수집 (Plan B: 자립형 팝업 ➡️ Plan C: API 복호화 폴백)
- */
-export async function fetchNovelText(episodeUrl, config = {}) {
-    console.log('[WorkerController] 소설 수집 개시 (1차 팝업 추출 시도)');
-    const firstTry = await fetchMediaViaWorkerSingleAttempt(episodeUrl, 'novel', config);
-    if (firstTry.success && firstTry.content) {
-        return firstTry.content;
-    }
-
-    // 1차 팝업 실패 시 즉시 Plan C(API 복호화) 폴백을 먼저 시도하여 불필요한 3회 팝업 새로고침 방지
-    if (config.decryptApi || config.endpoint) {
-        console.log('[WorkerController] 1차 팝업 미응답 ➡️ Plan C(API 직접 복호화) 즉시 시도');
-        const apiContent = await fetchNovelTextViaApi(episodeUrl, config.decryptApi || config);
-        if (apiContent && apiContent.trim().length >= 50) {
-            closeActiveWorker();
-            return apiContent;
-        }
-    }
-
-    // API 폴백도 없거나 실패한 경우에만 1회 추가 팝업 재시도
-    closeActiveWorker();
-    await new Promise(r => setTimeout(r, 1000));
-    const retryResult = await fetchMediaViaWorkerSingleAttempt(episodeUrl, 'novel', config);
-    if (retryResult.success && retryResult.content) {
-        return retryResult.content;
-    }
-
-    return null;
-}
-
-/**
- * 만화/웹툰 이미지 수집 (Plan B: 자립형 팝업)
- */
-export async function fetchComicImages(episodeUrl, config = {}) {
-    console.log('[WorkerController] 만화 이미지 수집 개시 (Plan B — 자립형 팝업)');
-    const result = await fetchMediaViaWorker(episodeUrl, 'comic', config);
-    if (result.success && result.images) {
-        return result.images; // 추출된 이미지 어레이 반환 [{ url, data: ArrayBuffer, ext, isMissing }, ...]
-    }
-    return null;
-}
-
-/**
- * 🚦 배치/드라이브 전용 자율 분산형 멀티 워커 제어 엔진 (v1.21.0)
+ * 🚦 배치 전용 자율 분산형 멀티 워커 제어 엔진 (v1.21.0)
  * 여러 개의 자식 팝업 창으로부터 오는 IPC 이벤트를 독립적으로 라우팅하여 멀티태스킹 수행
  */
 export function initBatchWorkerController() {
@@ -467,7 +120,7 @@ export function initBatchWorkerController() {
         if (stuckCaptcha) {
             updateQueueItem(stuckCaptcha.id, { captchaSince: 0, lastActivity: now });
             setQueuePaused(true);
-            EventBus.emit(EVT.NOTIFY_ERROR, { msg: `사이트가 보안 확인(캡차)을 요구하고 있어 다운로드를 일시 정지했습니다. (${stuckCaptcha.episodeTitle})\n\n1) 열려 있는 수집 창에서 보안 확인을 마치세요.\n2) 대시보드에서 "재개"를 누르면 그 창에서 이어서 받습니다.` });
+            EventBus.emit(EVT.NOTIFY_ERROR, { urgent: true, msg: `사이트가 보안 확인(캡차)을 요구하고 있어 다운로드를 일시 정지했습니다. (${stuckCaptcha.episodeTitle})\n\n1) 열려 있는 수집 창에서 보안 확인을 마치세요.\n2) 대시보드에서 "재개"를 누르면 그 창에서 이어서 받습니다.` });
             return;
         }
 
@@ -539,7 +192,7 @@ export function initBatchWorkerController() {
 
         // 1. 큐에서 상세 정보 획득
         const queue = getQueue();
-        const item = queue.find(i => i.id === matchedId);
+        const item = withSharedData(queue.find(i => i.id === matchedId));
 
         if (!item) {
             console.error(`[WorkerController] 대기열에서 매칭되는 아이템을 찾을 수 없습니다: ${matchedId}`);
@@ -588,6 +241,7 @@ export function initBatchWorkerController() {
         }
         _activeProcessing.add(matchedId);
         activeWorkers.delete(matchedId);
+        lastProgressLog.delete(matchedId);
         batchClosedCounts.delete(matchedId);
         // Security: Invalidate batch worker nonce
         const batchNonce = batchWorkerNonces.get(matchedId);
@@ -610,17 +264,16 @@ export function initBatchWorkerController() {
         EventBus.emit(EVT.UPDATE_PROGRESS);
 
         EventBus.emit(EVT.LOG, {
-            msg: `📦 [${item.episodeTitle}] 업로드 파일(CBZ/EPUB) 압축 조립 준비 중...`,
+            msg: `📦 [${item.episodeTitle}] 파일(CBZ/EPUB) 조립 준비 중...`,
             tag: 'Downloader:Batch',
             level: 'info'
         });
 
         try {
-            const { category, destination, novelFormat, episodeNum, rootFolder, title, matchedRule, localNameTemplate } = item;
+            const { category, destination, novelFormat, episodeNum, rootFolder, title } = item;
             // [v1.27.0] 목차·파일명에 쓸 회차 제목: 사이트 이름 제거 + "웹툰 미리보기"처럼 실제 제목이 아니면 "○화"
             const episodeTitle = cleanEpisodeTitle(item.episodeTitle, episodeNum, title);
             const isNovel = (category === 'Novel' || category === 'novel');
-            const siteName = matchedRule?.name || "TokiSync Parser";
 
             let blob;
             const extension = isNovel ? novelFormat : 'cbz';
@@ -704,65 +357,43 @@ export function initBatchWorkerController() {
                     blob = await innerZip.generateAsync({ type: "blob" });
                 }
 
-                // 3. 파일 이름 및 폴더명 결정 (destination 기반 분기)
-                let fullFilename = "";
-                let targetFolderName = rootFolder;
+                // 3. 파일 이름 결정
+                // local / native: 사용자 설정 localNameTemplate 동적 파싱 적용 + 작품명(문서 이름) 자동 포함 보장
+                const template = getConfig().localNameTemplate || "{number:4} - {title}";
+                const rawSeriesCandidate = item.seriesMetadata?.originalSeriesTitle || title || rootFolder || '';
+                const cleanSeries = stripSiteBrand(rawSeriesCandidate.replace(/^\[[^\]]+\]\s*/, '').replace(/^Unknown\s*Series$/i, '').trim());
+                const rawEpTitle = stripSiteBrand((episodeTitle || '').trim()) || (episodeTitle || '').trim();
+                const hasSeriesInTitle = !cleanSeries || rawEpTitle.includes(cleanSeries);
+                const effectiveEpTitle = (!template.includes('{series}') && !hasSeriesInTitle)
+                    ? `${cleanSeries} ${rawEpTitle}`.trim()
+                    : rawEpTitle;
 
-                if (destination === 'drive_kavita') {
-                    const cleanSeries = rootFolder.replace(/^\[[^\]]+\]\s*/, '');
-                    targetFolderName = cleanSeries;
+                let fullFilename = template
+                    .replace(/\{number:(\d)\}/g, (_, p) => String(episodeNum ?? '').padStart(parseInt(p, 10), '0'))
+                    .replace(/\{number\}/g, String(episodeNum ?? '').padStart(4, '0'))
+                    .replace(/\{rawNumber\}/g, String(episodeNum ?? ''))
+                    .replace(/\{series\}/g, cleanSeries)
+                    .replace(/\{title\}/g, effectiveEpTitle);
 
-                    // Kavita 표준 스캐너 100% 매칭 규격: {cleanSeries} - c{paddedNum} (3자리 패딩)
-                    const paddedNum = (episodeNum || '').toString().padStart(3, '0');
-                    fullFilename = `${cleanSeries} - c${paddedNum}`;
-                } else if (destination === 'drive') {
-                    // drive (레거시): 기존 명명법 강제 적용
-                    const legacyPaddedNum = (episodeNum || '').toString().padStart(4, '0');
-                    fullFilename = `${rootFolder} ${legacyPaddedNum}화`;
-                } else {
-                    // local / native: 사용자 설정 localNameTemplate 동적 파싱 적용 + 작품명(문서 이름) 자동 포함 보장
-                    const template = getConfig().localNameTemplate || "{number:4} - {title}";
-                    const rawSeriesCandidate = item.seriesMetadata?.originalSeriesTitle || title || rootFolder || '';
-                    const cleanSeries = stripSiteBrand(rawSeriesCandidate.replace(/^\[[^\]]+\]\s*/, '').replace(/^Unknown\s*Series$/i, '').trim());
-                    const rawEpTitle = stripSiteBrand((episodeTitle || '').trim()) || (episodeTitle || '').trim();
-                    const hasSeriesInTitle = !cleanSeries || rawEpTitle.includes(cleanSeries);
-                    const effectiveEpTitle = (!template.includes('{series}') && !hasSeriesInTitle)
-                        ? `${cleanSeries} ${rawEpTitle}`.trim()
-                        : rawEpTitle;
-
-                    fullFilename = template
-                        .replace(/\{number:(\d)\}/g, (_, p) => (episodeNum || '').toString().padStart(parseInt(p, 10), '0'))
-                        .replace(/\{number\}/g, (episodeNum || '').toString().padStart(4, '0'))
-                        .replace(/\{rawNumber\}/g, (episodeNum || '').toString())
-                        .replace(/\{series\}/g, cleanSeries)
-                        .replace(/\{title\}/g, effectiveEpTitle);
-
-                    if (cleanSeries && !fullFilename.includes(cleanSeries)) {
-                        fullFilename = `${cleanSeries} - ${fullFilename}`.trim();
-                    }
+                if (cleanSeries && !fullFilename.includes(cleanSeries)) {
+                    fullFilename = `${cleanSeries} - ${fullFilename}`.trim();
                 }
 
                 // [v1.27.0] 최종 파일명에서도 사이트 이름 제거 (템플릿·이전 데이터에 섞여 들어온 경우 대비)
                 fullFilename = stripSiteBrandFromFilename(fullFilename) || fullFilename;
                 console.log(`[WorkerController] [배치 저장] 파일 조립 완료 (정책: ${destination}). 전송 시작: ${fullFilename}.${extension}`);
             
-                const isLocal = (destination === 'local' || destination === 'native');
                 EventBus.emit(EVT.LOG, {
                     msg: mergeSession
                         ? `🗃️ [${episodeTitle}] 합본용 보관 중... (${(blob.size / 1024 / 1024).toFixed(1)} MB)`
-                        : isLocal
-                        ? `💾 [${episodeTitle}] 로컬 파일 저장 개시... (${(blob.size / 1024 / 1024).toFixed(1)} MB)`
-                        : `🚀 [${episodeTitle}] 구글 드라이브 업로드 전송 시작... (${(blob.size / 1024 / 1024).toFixed(1)} MB)`,
+                        : `💾 [${episodeTitle}] 파일 저장 중... (${(blob.size / 1024 / 1024).toFixed(1)} MB)`,
                     tag: 'Downloader:Batch',
                     level: 'info'
                 });
 
-                // saveFile은 'local'/'native'/'drive' 3개 타입만 처리하므로 drive_kavita는 'drive'로 변환 전달
-                const saveType = (destination === 'drive_kavita') ? 'drive' : destination;
-
                 // [H8] 업로드 중 lastActivity keepalive — 30초마다 갱신하여 300초 타임아웃 오발사 방지
                 const keepalive = setInterval(() => {
-                    updateQueueItem(matchedId, { lastActivity: Date.now() });
+                    touchQueueItem(matchedId);
                 }, 30000);
                 try {
                     if (mergeSession) {
@@ -775,12 +406,7 @@ export function initBatchWorkerController() {
                             num: episodeNum
                         });
                     } else {
-                        await saveFile(blob, fullFilename, saveType, extension, {
-                            folderId: item.folderId,
-                            folderName: targetFolderName,
-                            category: category,
-                            destination: destination
-                        });
+                        await saveFile(blob, fullFilename, destination === 'native' ? 'native' : 'local', extension, { folderName: rootFolder });
                     }
                 } finally {
                     clearInterval(keepalive);
@@ -813,13 +439,13 @@ export function initBatchWorkerController() {
             updateQueueItem(matchedId, {
                 status: finalStatus,
                 retryCount: nextRetry,
-                errorMsg: isStopped ? '사용자에 의해 수집이 강제로 중단되었습니다.' : (uploadErr.message || '파일 빌드 및 업로드 실패')
+                errorMsg: isStopped ? '사용자에 의해 수집이 강제로 중단되었습니다.' : (uploadErr.message || '파일 조립·저장 실패')
             });
             extractedDataCache.delete(matchedId); // 실패 또는 재시도 전이 시 캐시 클린업
 
 
             EventBus.emit(EVT.LOG, {
-                msg: `❌ [배치 업로드 실패] [${item.episodeTitle}] ${uploadErr.message || '오류 발생'} (시도: ${nextRetry}/3)`,
+                msg: `❌ [배치 저장 실패] [${item.episodeTitle}] ${uploadErr.message || '오류 발생'} (시도: ${nextRetry}/3)`,
                 tag: 'Queue',
                 level: 'error'
             });
@@ -842,7 +468,7 @@ export function initBatchWorkerController() {
 
         EventBus.emit(EVT.UPDATE_PROGRESS);
 
-        // 작품 단위 완료 시 드라이브 캐시 최종 갱신 및 대기열 자동 청소
+        // 작품 단위 완료 시 대기열 자동 청소
         const currentQueue = getQueue();
         const completedItem = currentQueue.find(i => i.id === matchedId) || item;
         const seriesName = completedItem?.title;
@@ -851,18 +477,6 @@ export function initBatchWorkerController() {
             : currentQueue.some(i => i.status === 'pending' || i.status === 'processing');
 
         if (!hasSeriesActive && completedItem) {
-            if (completedItem.destination === 'drive' || completedItem.destination === 'drive_kavita') {
-                const cleanFolder = (completedItem.rootFolder || '').replace(/^\[[^\]]+\]\s*/, '');
-                const targetFolder = completedItem.destination === 'drive_kavita' ? cleanFolder : completedItem.rootFolder;
-                console.log(`[WorkerController] ☁️ [${seriesName}] 수집 완료 -> 드라이브 캐시 갱신 시작: ${targetFolder}`);
-                refreshCacheAfterUpload(
-                    targetFolder,
-                    completedItem.category,
-                    completedItem.seriesMetadata || {}
-                ).catch(e =>
-                    console.warn(`[WorkerController] 캐시 갱신 실패: ${e.message}`)
-                );
-            }
             const hasSeriesFailed = currentQueue.some(i => i.title === seriesName && i.status === 'failed');
             if (seriesName && !hasSeriesFailed) {
                 removeSeriesFromQueue(seriesName);
@@ -933,7 +547,7 @@ export function initBatchWorkerController() {
                     batchWorkerNonces.set(matchedId, batchNonce);
                 }
                 const queue = getQueue();
-                const item = queue.find(i => i.id === matchedId);
+                const item = withSharedData(queue.find(i => i.id === matchedId));
                 
                 if (item) {
                     // 🛡️ 안전 대기 중 동일 에피소드의 READY 중복 처리 방어 가드
@@ -988,7 +602,6 @@ export function initBatchWorkerController() {
                         rootFolder: item.rootFolder || item.title || 'UnknownSeries',
                         episodeTitle: item.episodeTitle,
                         episodeNum: item.episodeNum,
-                        folderId: item.folderId || '',
                         destination: item.destination || 'local',
                         novelFormat: item.novelFormat || 'epub',
                         matchedRule: item.matchedRule || {},
@@ -1066,16 +679,10 @@ export function initBatchWorkerController() {
                     if (actualRef === sourceEvent.source) { matchedId = id; break; }
                 }
             }
-            if (matchedId) {
-                updateQueueItem(matchedId, { lastActivity: Date.now() });
-            }
+            if (matchedId) touchQueueItem(matchedId);
         }
 
         // 3. WORKER_PROGRESS: 자식 워커 실시간 진행률 UI 반영
-        if (type === 'WORKER_PROGRESS' && payload && payload.queueId && (payload.percent || 0) >= 10) {
-            const pItem = getQueue().find(i => i.id === payload.queueId);
-            if (pItem && pItem.captchaSince) updateQueueItem(payload.queueId, { captchaSince: 0 });
-        }
         if (type === 'WORKER_PROGRESS') {
             const { percent, stage, queueId } = payload || {};
             let matchedId = queueId;
@@ -1088,26 +695,28 @@ export function initBatchWorkerController() {
             }
 
             if (matchedId) {
-                const queue = getQueue();
-                const item = queue.find(i => i.id === matchedId);
+                const item = getQueue().find(i => i.id === matchedId);
                 if (item) {
-                    // 진행률 업데이트 시에도 lastActivity를 현재 시간으로 강제 명시하여 타임아웃을 유예
-                    updateQueueItem(matchedId, { progressPercent: percent, stage: stage, lastActivity: Date.now() });
-                    
-                    let stageText = '대기 중';
-                    if (stage === WORKER_STAGE.DOM_READY) stageText = '페이지 로딩';
-                    else if (stage === WORKER_STAGE.SCROLLING) stageText = '스크롤 스캔';
-                    else if (stage === WORKER_STAGE.PARSING) stageText = '미디어 파싱';
-                    else if (stage === WORKER_STAGE.DOWNLOADING) stageText = '다운로드';
-                    else if (stage === WORKER_STAGE.UPLOADING) stageText = '데이터 전송';
-                    else if (stage === WORKER_STAGE.COMPLETED) stageText = '완료';
+                    // 캡차가 풀려 진행이 시작되면 캡차 대기 표시 해제
+                    if (item.captchaSince && (percent || 0) >= 10) updateQueueItem(matchedId, { captchaSince: 0 });
+                    touchQueueItem(matchedId, { progressPercent: percent, stage });
 
-                    EventBus.emit(EVT.LOG, {
-                        msg: `[${item.episodeTitle}] -> ${stageText} (${Math.round(percent)}%)`,
-                        tag: 'Downloader:Batch',
-                        level: 'info'
-                    });
-                    EventBus.emit(EVT.UPDATE_PROGRESS);
+                    // 로그는 단계가 바뀌거나 20% 이상 진행했을 때만 남김 (이미지마다 한 줄씩 쌓이지 않게)
+                    const last = lastProgressLog.get(matchedId);
+                    if (!last || last.stage !== stage || Math.abs(percent - last.percent) >= 20 || percent >= 100) {
+                        lastProgressLog.set(matchedId, { stage, percent });
+                        let stageText = '대기 중';
+                        if (stage === WORKER_STAGE.DOM_READY) stageText = '페이지 로딩';
+                        else if (stage === WORKER_STAGE.SCROLLING) stageText = '스크롤 스캔';
+                        else if (stage === WORKER_STAGE.PARSING) stageText = '미디어 파싱';
+                        else if (stage === WORKER_STAGE.DOWNLOADING) stageText = '다운로드';
+                        else if (stage === WORKER_STAGE.UPLOADING) stageText = '데이터 전송';
+                        EventBus.emit(EVT.LOG, {
+                            msg: `[${item.episodeTitle}] -> ${stageText} (${Math.round(percent)}%)`,
+                            tag: 'Downloader:Batch',
+                            level: 'info'
+                        });
+                    }
                 }
             }
         }
@@ -1198,25 +807,6 @@ export function initBatchWorkerController() {
                         errorMsg: isStopped ? '사용자에 의해 수집이 강제로 중단되었습니다.' : (errorMsg || '자식 워커가 에러를 보고함')
                     });
                     EventBus.emit(EVT.UPDATE_PROGRESS);
-                }
-
-                // 배치 최종 실패 마감 시 처리
-                const currentQueue = getQueue();
-                const hasActive = currentQueue.some(i => i.status === 'pending' || i.status === 'processing');
-                if (!hasActive) {
-                    const failedItem = currentQueue.find(i => i.id === matchedId);
-                    if (failedItem && (failedItem.destination === 'drive' || failedItem.destination === 'drive_kavita')) {
-                        const cleanFolder = failedItem.rootFolder.replace(/^\[[^\]]+\]\s*/, '');
-                        const targetFolder = failedItem.destination === 'drive_kavita' ? cleanFolder : failedItem.rootFolder;
-                        console.log(`[WorkerController] ☁️ 전 대기열 수집 종료(실패 포함) -> 드라이브 캐시 갱신 시작: ${targetFolder}`);
-                        refreshCacheAfterUpload(
-                            targetFolder,
-                            failedItem.category,
-                            failedItem.seriesMetadata || {}
-                        ).catch(e =>
-                            console.warn(`[WorkerController] 캐시 갱신 실패: ${e.message}`)
-                        );
-                    }
                 }
 
                 runSchedulerOnce();

@@ -106,7 +106,7 @@ const rangeLabelOf = (items) => {
  * @param {'novelVolume'|'zipOfFiles'} opts.kind
  * @param {string} opts.seriesTitle 큐 아이템 title(= getQueueItemId 키)로 사용된 작품명
  * @param {Array<{id:string,num:string,title:string,url:string}>} opts.items 오름차순 정렬된 회차 목록
- * @param {object} opts.template 큐 재등록에 필요한 공통 필드 (category, viewerCfg, matchedRule, protocolDomain, novelFormat, destination, rootFolder, seriesMetadata, folderId)
+ * @param {object} opts.template 큐 재등록에 필요한 공통 필드 (category, matchedRule, protocolDomain, novelFormat, destination, rootFolder, seriesMetadata)
  */
 export const createMergeSession = (opts) => {
     const id = `merge_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -260,8 +260,9 @@ export const installMergeWatcher = () => {
     if (watcherInstalled) return;
     watcherInstalled = true;
     EventBus.on(EVT.UPDATE_PROGRESS, () => {
+        // 이미 검사가 예약되어 있으면 저장소를 다시 읽지 않고 예약만 미룸
         // 진행 중인 세션이 있을 때만 감시 (불필요한 타이머 생성 방지)
-        if (getMergeSessions().some(s => s.ownerTabId === TAB_ID && s.status === MERGE_STATUS.RUNNING)) {
+        if (checkTimer || getMergeSessions().some(s => s.ownerTabId === TAB_ID && s.status === MERGE_STATUS.RUNNING)) {
             scheduleMergeCheck();
         }
     });

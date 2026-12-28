@@ -2,7 +2,10 @@ import { EventBus, EVT } from './EventBus.js';
 import { addEpisodesToQueue, initQueueScheduler, activeWorkers, getQueue, clearQueue, getQueueItemId } from './queue.js';
 import { initBatchWorkerController } from './worker-controller.js';
 import { CbzBuilder } from './cbz.js';
-import { getConfig } from './config.js';
+import { getConfig, setConfig, invalidateConfigCache } from './config.js';
+import { numberEpisodes, findEpisode } from './episode-num.js';
+import { addToWaitlist, getWaitlist, startNext, initWaitlist, getWorkStatus } from './waitlist.js';
+import { touchQueueItem, withSharedData, stopAllWorkers } from './queue.js';
 import JSZip from 'jszip';
 import { getOrphanItems, reclaimOrphanItems, runSchedulerOnce, updateQueueItem, rewriteUrlOrigin, TAB_ID as CURRENT_TAB_ID } from './queue.js';
 import { reportBlockSignal, reportPacingSuccess, getPacingState, getPacingWait, resetPacing, getEffectiveMaxWorkers, getEpisodeGapMs } from './pacing.js';
@@ -31,6 +34,7 @@ async function runTests() {
     
     for (const t of tests) {
         try {
+            invalidateConfigCache(); // 시험마다 GM 저장소를 갈아 끼우므로 설정 캐시도 비움
             await t.fn();
             console.log(`✅ PASS: ${t.name}`);
             passCount++;
@@ -556,7 +560,7 @@ test('파일명 템플릿 포매팅 함수가 config 객체 참조 하에 예외
 });
 
 // ── 테스트 14: 멀티큐 자율 배치 스케줄러 시나리오 통합 테스트 ──────────────────────
-test('멀티큐 자율 배치 스케줄러 시나리오가 Concurrency 한도를 준수하며 완료 처리 및 최종 캐시 갱신까지 성공해야 합니다.', async () => {
+test('멀티큐 자율 배치 스케줄러 시나리오가 Concurrency 한도를 준수하며 끝까지 완료 처리해야 합니다.', async () => {
     const backupGM_getValue = globalThis.GM_getValue;
     const backupGM_setValue = globalThis.GM_setValue;
     const backupGM_deleteValue = globalThis.GM_deleteValue;
@@ -600,48 +604,9 @@ test('멀티큐 자율 배치 스케줄러 시나리오가 Concurrency 한도를
     };
 
     // 3. GM_xmlhttpRequest 모킹
-    let cacheRefreshCalledCount = 0;
-    globalThis.GM_xmlhttpRequest = (details) => {
-        let responseBody = 'ok';
-        let responseHeaders = '';
-
-        if (details.data && typeof details.data === 'string') {
-            try {
-                const payload = JSON.parse(details.data);
-                if (payload.type === 'view_update_cache') {
-                    cacheRefreshCalledCount++;
-                } else if (payload.type === 'view_get_token') {
-                    responseBody = { token: 'mock-token' };
-                } else if (payload.type === 'init') {
-                    responseBody = { uploadUrl: 'http://mock-upload-url' };
-                } else if (payload.type === 'init_update') {
-                    responseBody = { uploadUrl: 'http://mock-upload-url' };
-                }
-            } catch (e) {}
-        }
-
-        // Google Drive API Mocking
-        if (details.url && details.url.includes('googleapis.com')) {
-            if (details.url.includes('/files?q=')) {
-                // Search Folder or File
-                responseBody = { files: [{ id: 'mock-file-id', name: 'mock-file-name', size: '5000' }] };
-            } else if (details.url.includes('/files') && (details.method === 'POST' || details.method === 'PATCH')) {
-                // Create Folder or Init Upload Session
-                responseBody = { id: 'mock-created-id' };
-                responseHeaders = 'location: http://mock-upload-session-url\r\nx-guploader-uploadid: mock-upload-id\r\n';
-            }
-        }
-
-        if (details.onload) {
-            setTimeout(() => {
-                details.onload({
-                    status: 200,
-                    responseText: typeof responseBody === 'string' ? responseBody : JSON.stringify({ status: 'success', body: responseBody }),
-                    responseHeaders: responseHeaders
-                });
-            }, 1);
-        }
-    };
+    globalThis.GM_xmlhttpRequest = () => {};
+    const backupDocument = globalThis.document;
+    globalThis.document = { createElement: () => ({ click() {}, remove() {} }) };
 
     // 4. setTimeout 모킹 (WAF Jitter 및 스케줄러 딜레이 단축)
     globalThis.setTimeout = (cb, delay) => {
@@ -650,9 +615,6 @@ test('멀티큐 자율 배치 스케줄러 시나리오가 Concurrency 한도를
         return backupSetTimeout(cb, targetDelay);
     };
 
-    // 설정 데이터 프리필 (gasUrl, folderId 등이 존재하여 isConfigValid()가 true가 되도록 셋업)
-    globalThis.GM_setValue('TOKI_GAS_ID', 'mock-gas-id');
-    globalThis.GM_setValue('TOKI_FOLDER_ID', 'mock-folder-id');
     globalThis.GM_setValue('TOKI_SCAN_SPEED', '750');
 
     // 5. window 객체 모킹
@@ -716,9 +678,9 @@ test('멀티큐 자율 배치 스케줄러 시나리오가 Concurrency 한도를
         // 에피소드 3개 등록
         const novelTitle = '테스트소설';
         const episodes = [
-            { title: '1화', url: 'http://example.com/1', episodeNum: '1', folderId: 'mock-folder-id', category: 'novel', destination: 'drive', rootFolder: 'TestSeries' },
-            { title: '2화', url: 'http://example.com/2', episodeNum: '2', folderId: 'mock-folder-id', category: 'novel', destination: 'drive', rootFolder: 'TestSeries' },
-            { title: '3화', url: 'http://example.com/3', episodeNum: '3', folderId: 'mock-folder-id', category: 'novel', destination: 'drive', rootFolder: 'TestSeries' }
+            { title: '1화', url: 'http://example.com/1', episodeNum: '1', category: 'novel', destination: 'local', rootFolder: 'TestSeries' },
+            { title: '2화', url: 'http://example.com/2', episodeNum: '2', category: 'novel', destination: 'local', rootFolder: 'TestSeries' },
+            { title: '3화', url: 'http://example.com/3', episodeNum: '3', category: 'novel', destination: 'local', rootFolder: 'TestSeries' }
         ];
 
         addEpisodesToQueue(episodes, novelTitle);
@@ -799,12 +761,7 @@ test('멀티큐 자율 배치 스케줄러 시나리오가 Concurrency 한도를
         const allCompleted = queueState4.every(i => i.status === 'completed');
         console.assert(allCompleted === true, '모든 에피소드가 완료되지 않았습니다.');
 
-        // 12. 최종 1회 드라이브 캐시 갱신 함수 호출 검증
-        console.assert(cacheRefreshCalledCount === 1, `최종 드라이브 캐시 갱신 호출 횟수 불일치: ${cacheRefreshCalledCount}`);
-
-        if (!allCompleted || cacheRefreshCalledCount !== 1) {
-            throw new Error('전체 완료 및 드라이브 캐시 최종 1회 갱신 검증 실패');
-        }
+        if (!allCompleted) throw new Error('전체 완료 검증 실패');
 
     } finally {
         // 복구
@@ -814,6 +771,7 @@ test('멀티큐 자율 배치 스케줄러 시나리오가 Concurrency 한도를
         globalThis.GM_addValueChangeListener = backupGM_addValueChangeListener;
         globalThis.GM_xmlhttpRequest = backupGM_xmlhttpRequest;
         globalThis.window = backupWindow;
+        globalThis.document = backupDocument;
         globalThis.setTimeout = backupSetTimeout;
         clearQueue();
         activeWorkers.clear();
@@ -874,19 +832,21 @@ test('config 모듈은 GM_getValue 설정이 유실되었을 때 localStorage �
         const { getConfig, setConfig } = await import('./config.js');
 
         // 1. 초기값 설정 및 백업 생성 검증
-        setConfig('TOKI_FOLDER_ID', 'test-folder-123');
-        setConfig('TOKI_GAS_ID', 'test-gas-456');
+        setConfig('TOKI_DOWNLOAD_POLICY', 'individual');
+        setConfig('TOKI_LOCAL_NAME_TEMPLATE', '{title}');
 
         const backupStr = localStore.get('tokisync_config_backup');
         console.assert(backupStr !== undefined, 'localStorage 백업 사본이 생성되지 않았습니다.');
 
         // 2. GM 스페이스 강제 소멸 (초기화 시나리오)
         mockStorage.clear();
+        invalidateConfigCache();
 
         // 3. 복원 검증
         const config = getConfig();
-        console.assert(config.folderId === 'test-folder-123', `설정이 복원되지 않았습니다. folderId: ${config.folderId}`);
-        console.assert(config.gasId === 'test-gas-456', `설정이 복원되지 않았습니다. gasId: ${config.gasId}`);
+        if (backupStr === undefined || config.policy !== 'individual' || config.localNameTemplate !== '{title}') {
+            throw new Error(`설정이 복원되지 않았습니다: ${JSON.stringify(config)}`);
+        }
 
     } finally {
         globalThis.GM_getValue = backupGM_getValue;
@@ -1195,37 +1155,6 @@ test('setInterval 중복 등록 시 이전 interval이 clearInterval로 해제�
     } finally {
         globalThis.clearInterval = origClearInterval;
         globalThis.setInterval = origSetInterval;
-    }
-});
-
-// ── M5: 네트워크 URL Drive query encodeURIComponent ──────────
-test('Drive API query URL에 encodeURIComponent가 적용되어야 합니다.', () => {
-    const testName = "Action & Adventure + 100%";
-    const escapedName = testName.replace(/'/g, "\\'");
-    const queryPart = `name = '${escapedName}'`;
-    const fullQuery = `${queryPart} and 'parent123' in parents and trashed=false`;
-    const url = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(fullQuery)}`;
-
-    console.assert(url.includes('%26'), '&가 URL 인코딩되지 않음');
-    console.assert(url.includes('%2B'), '+가 URL 인코딩되지 않음');
-    console.assert(url.includes('%25'), '%가 URL 인코딩되지 않음');
-
-    if (!url.includes('%26')) {
-        throw new Error('M5 encodeURIComponent 누락: 특수문자로 인한 HTTP 400 위험');
-    }
-});
-
-// ── L30: getOrCreateFolder URL encodeURIComponent ─────────────
-test('폴더명 내 특수문자가 getOrCreateFolder URL에서 인코딩되어야 합니다.', () => {
-    const folderName = "Webtoon & More";
-    const queryPart = `name = '${folderName.replace(/'/g, "\\'")}'`;
-    const fullQuery = `${queryPart} and 'parentId' in parents and trashed=false`;
-    const searchUrl = `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(fullQuery)}`;
-
-    console.assert(searchUrl.includes('%26'), '&가 인코딩되지 않음 (HTTP 400 원인)');
-
-    if (!searchUrl.includes('%26')) {
-        throw new Error('L30 encodeURIComponent 누락: 폴더명 & 문자로 Drive API 실패');
     }
 });
 
@@ -1843,7 +1772,7 @@ test('[v1.27.0] 동시 수집 창 수를 2로 설정하면 스케줄러가 팝�
     const realSetTimeout = globalThis.setTimeout;
     try {
         globalThis.setTimeout = (cb, d) => realSetTimeout(cb, d >= 1000 ? 1 : d);
-        globalThis.GM_setValue('TOKI_MAX_WORKERS', '2');
+        setConfig('TOKI_MAX_WORKERS', '2');
         const opened = [];
         globalThis.window = {
             screen: { width: 1920 },
@@ -1861,6 +1790,118 @@ test('[v1.27.0] 동시 수집 창 수를 2로 설정하면 스케줄러가 팝�
         if (processing !== 2) throw new Error(`processing 항목 수 불일치: ${processing}`);
     } finally {
         globalThis.GM_setValue('TOKI_MAX_WORKERS', '1');
+        clearQueue();
+        m.restore();
+    }
+});
+
+test('[v1.27.0] 설정은 캐시로 읽고, 바꾸면 바로 반영하며, 없어진 드라이브 정책은 개별 저장으로 읽어야 합니다.', () => {
+    const m = installV127Mocks();
+    const get = globalThis.GM_getValue;
+    try {
+        let reads = 0;
+        globalThis.GM_getValue = (k, d) => { reads++; return get(k, d); };
+        getConfig();
+        const first = reads;
+        for (let i = 0; i < 20; i++) getConfig();
+        if (reads !== first) throw new Error(`캐시가 동작하지 않음: ${first} → ${reads}`);
+        setConfig('TOKI_DOWNLOAD_POLICY', 'drive');
+        if (getConfig().policy !== 'individual') throw new Error(`정책 변환 실패: ${getConfig().policy}`);
+        setConfig('TOKI_DOWNLOAD_POLICY', 'folderInCbz');
+        if (getConfig().policy !== 'zipOfCbzs') throw new Error(`정책 변환 실패: ${getConfig().policy}`);
+    } finally {
+        globalThis.GM_getValue = get;
+        m.restore();
+    }
+});
+
+test('[v1.27.0] 진행률은 매번 저장하지 않되 화면에는 바로 보이고, 단계가 바뀌면 저장해야 합니다.', () => {
+    const m = installV127Mocks();
+    const set = globalThis.GM_setValue;
+    try {
+        const rule = { id: 'r', viewer: { imageContainer: '.x' } };
+        addEpisodesToQueue([1, 2].map(n => ({ title: `${n}화`, url: `http://localhost/webtoon/9/${n}`, episodeNum: n, matchedRule: rule, seriesMetadata: { title: '공유작품' } })), '공유작품', {});
+        const id = getQueueItemId('공유작품', '1');
+        if (getQueue().some(q => q.matchedRule)) throw new Error('파서 규칙이 회차마다 복사됨');
+        const full = withSharedData(getQueue()[0]);
+        if (full.matchedRule.viewer.imageContainer !== '.x' || full.seriesMetadata.title !== '공유작품') throw new Error('공용 정보 복원 실패');
+
+        updateQueueItem(id, { status: 'processing', stage: 'STAGE_DOWNLOADING', progressPercent: 10 });
+        let writes = 0;
+        globalThis.GM_setValue = (k, v) => { if (k === 'TOKI_DOWNLOAD_QUEUE') writes++; set(k, v); };
+        for (let p = 11; p <= 60; p++) touchQueueItem(id, { stage: 'STAGE_DOWNLOADING', progressPercent: p });
+        if (writes !== 0) throw new Error(`진행률 갱신이 대기열을 ${writes}번 저장함`);
+        if (getQueue().find(q => q.id === id).progressPercent !== 60) throw new Error('진행률이 화면용 값에 반영되지 않음');
+        touchQueueItem(id, { stage: 'STAGE_UPLOADING', progressPercent: 95 });
+        if (writes !== 1) throw new Error(`단계 변경이 저장되지 않음: ${writes}`);
+    } finally {
+        globalThis.GM_setValue = set;
+        clearQueue();
+        m.restore();
+    }
+});
+
+test('[v1.27.0] 0화(프롤로그)를 찾고, 순번이 밀린 목록은 제목 번호에 맞춰야 합니다.', () => {
+    const list = (rows) => rows.map(([num, title]) => ({ num, title, src: `/x/${title}` }));
+    const expect = (got, want, label) => { if (got !== want) throw new Error(`${label}: ${got} (기대 ${want})`); };
+    // 번호 칸에 0이 있거나 프롤로그 번호를 못 읽은 목록
+    const plain = numberEpisodes(list([['0', '2부 프롤로그'], ['2', '작품 2화'], ['1', '작품 1화'], ['0', '프롤로그'], ['0', '공지']]));
+    expect(findEpisode(plain, 0)?.title, '프롤로그', '0화');
+    expect(findEpisode(plain, 1)?.title, '작품 1화', '1화');
+    // 번호 칸이 순번이라 프롤로그=1, 1화=2로 밀린 목록
+    const shifted = numberEpisodes(list([['4', '3화'], ['3', '2화'], ['2', '1화'], ['1', '프롤로그']]));
+    expect(findEpisode(shifted, 0)?.title, '프롤로그', '밀린 목록 0화');
+    expect(findEpisode(shifted, 1)?.title, '1화', '밀린 목록 1화');
+    expect(Math.max(...shifted.map(p => p.n)), 3, '밀린 목록 마지막 화');
+    // 부마다 번호가 다시 시작하는 제목은 순번을 그대로 씀
+    const parts = numberEpisodes(list([['52', '2부 2화'], ['51', '2부 1화'], ['50', '50화']]));
+    expect(parts[0].n, 52, '2부 번호');
+    // 번호를 하나도 못 읽은 목록: 전체 목록일 때만 순번을 붙임
+    const none = list([['0', '나'], ['0', '가'], ['0', 'Prologue']]);
+    expect(numberEpisodes(none).map(p => p.n).join(), '2,1,0', '순번');
+    expect(numberEpisodes(none, { complete: false }).map(p => p.n).join(), '0,0,0', '일부 목록');
+    expect(findEpisode(numberEpisodes(list([['2', '2화'], ['1', '1화'], ['0', '공지']])), 0), null, '공지를 0화로 오인');
+    expect(cleanEpisodeTitle('소설', '0'), '0화', '0화 제목');
+});
+
+test('[v1.27.0] 0화부터 순서대로 받기는 0, 1, 2로 이어지고 끝 회차 0도 지켜야 합니다.', () => {
+    const m = installV127Mocks();
+    try {
+        const { chain } = createChain({ seriesTitle: '영화작품', startUrl: 'http://localhost/novel/7/0', startNum: 0, endNum: null });
+        const first = getQueue()[0];
+        if (first.episodeNum !== '0') throw new Error(`첫 회차 번호: ${first.episodeNum}`);
+        continueChain(first, { nextEpisodeUrl: '/novel/7/1' });
+        if (!getQueue().some(q => q.episodeNum === '1' && q.chainId === chain.id)) throw new Error('0화 다음이 1화가 아님');
+        clearQueue();
+        const only = createChain({ seriesTitle: '영화만', startUrl: 'http://localhost/novel/8/0', startNum: 0, endNum: 0 }).chain;
+        continueChain(getQueue()[0], { nextEpisodeUrl: '/novel/8/1' });
+        if (getChain(only.id).status !== 'done' || getQueue().length !== 1) throw new Error('끝 회차 0에서 멈추지 않음');
+    } finally {
+        clearQueue();
+        m.restore();
+    }
+});
+
+test('[v1.27.0] 대기리스트는 순서대로 하나씩 시작하고, 받는 중이거나 시작에 실패하면 목록을 지켜야 합니다.', async () => {
+    const m = installV127Mocks();
+    try {
+        const started = [];
+        let fail = true;
+        initWaitlist((plan) => {
+            if (fail) throw new Error('시작 실패');
+            started.push(plan.seriesTitle);
+            addEpisodesToQueue([{ title: '1화', url: 'http://localhost/webtoon/1/1', episodeNum: '1' }], plan.seriesTitle, {});
+        });
+        if (!addToWaitlist({ seriesTitle: '가' }) || !addToWaitlist({ seriesTitle: '나' })) throw new Error('담기 실패');
+        if (addToWaitlist({ seriesTitle: '가' })) throw new Error('같은 작품이 두 번 담김');
+        await startNext().then(() => { throw new Error('실패가 전달되지 않음'); }, () => {});
+        if (getWaitlist().map(e => e.plan.seriesTitle).join() !== '가,나') throw new Error('시작 실패한 작품이 목록에서 사라짐');
+        fail = false;
+        if (!await startNext()) throw new Error('첫 작품이 시작되지 않음');
+        if (getWorkStatus() !== 'busy' || await startNext()) throw new Error('받는 중인데 다음 작품을 시작함');
+        if (started.join() !== '가' || getWaitlist().length !== 1) throw new Error(`시작 순서 오류: ${started}`);
+        stopAllWorkers(true);
+    } finally {
         clearQueue();
         m.restore();
     }
@@ -1898,9 +1939,9 @@ test('[v1.27.0] 자동 속도 조절: 차단 신호는 쿨다운과 감속을, �
         if (getEffectiveMaxWorkers(3) !== 1) throw new Error('느린 단계에서 동시 창 수가 1로 제한되지 않음');
         // 설정의 대기 속도 배율(느림 ×2.2)이 회차 사이 대기에 반영되는지
         globalThis.GM_setValue('TOKI_PACING_STATE', { ...getPacingState(), level: 0, cooldownUntil: 0 });
-        globalThis.GM_setValue('TOKI_SLEEP_MODE', 'slow');
+        setConfig('TOKI_SLEEP_MODE', 'slow');
         const slowGap = getEpisodeGapMs();
-        globalThis.GM_setValue('TOKI_SLEEP_MODE', 'cautious');
+        setConfig('TOKI_SLEEP_MODE', 'cautious');
         if (!(slowGap >= 1500 * 2.2 && slowGap <= 3000 * 2.2)) throw new Error(`느림 배율 미반영: ${slowGap}`);
         globalThis.GM_setValue('TOKI_PACING_STATE', { ...getPacingState(), level: s1.level, cooldownUntil: Date.now() + 60000 });
         reportBlockSignal('같은 순간 몰려온 신호'); // 10초 내 중복 신호는 1회로 취급
