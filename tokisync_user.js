@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         TokiSync (Link to Drive)
 // @namespace    http://tampermonkey.net/
-// @version      1.27.1
+// @version      1.27.2
 // @description  웹툰·웹소설을 회차별 또는 합본 파일(EPUB/CBZ/ZIP)로 저장합니다
-// @author       pray4skylark
+// @author       alienayleen (원작: pray4skylark)
 // @updateURL    https://alienayleen.github.io/tokiSync/tokiSync.user.js
 // @downloadURL  https://alienayleen.github.io/tokiSync/tokiSync.user.js
 // @match        *://*/*webtoon/*
@@ -3731,7 +3731,7 @@ class FormRuleEditor {
     }
 
     render() {
-        const scriptVer =  true ? "1.27.1" : 0;
+        const scriptVer =  true ? "1.27.2" : 0;
         this.overlay.innerHTML = `
             <div class="toki-modal toki-form-editor-modal">
                 <div class="toki-modal-header">
@@ -6443,14 +6443,14 @@ class LogBox {
  */
 class RuleManager {
     static get _version() {
-        return  true ? "1.27.1" : 0;
+        return  true ? "1.27.2" : 0;
     }
 
     static #builtInRules = [
         {
                 "id": "blacktoon_webtoon",
                 "name": "통합 웹툰 규칙 (신형 v2 & 뉴토끼/마나토끼 호환)",
-                "_version": "1.27.1",
+                "_version": "1.27.2",
                 "urlPattern": ".*/(webtoon|toon)/.*",
                 "idExtraction": {
                         "source": "url",
@@ -6542,7 +6542,7 @@ class RuleManager {
         {
                 "id": "blacktoon_manhwa",
                 "name": "통합 만화 규칙 (신형 v2 & 마나토끼/뉴토끼 호환)",
-                "_version": "1.27.1",
+                "_version": "1.27.2",
                 "urlPattern": ".*/(manhwa|manga|comic)/.*",
                 "idExtraction": {
                         "source": "url",
@@ -6634,7 +6634,7 @@ class RuleManager {
         {
                 "id": "blacktoon_novel",
                 "name": "통합 소설 규칙 (신형 v2 & 북토끼/뉴토끼 호환)",
-                "_version": "1.27.1",
+                "_version": "1.27.2",
                 "urlPattern": ".*/(novel|book)/.*",
                 "idExtraction": {
                         "source": "url",
@@ -6719,7 +6719,7 @@ class RuleManager {
         {
                 "id": "toki_common",
                 "name": "구형 토끼 계열 (그누보드 뉴토끼/마나토끼/북토끼) 통합 규칙",
-                "_version": "1.27.1",
+                "_version": "1.27.2",
                 "urlPattern": "^(?!.*(newtoki[0-9]*\\.org|sbxh[0-9]*\\.|ntk[0-9]*\\.)).*(newtoki|manatoki|comic|booktoki).*",
                 "category": "Webtoon",
                 "meta": {
@@ -6831,11 +6831,11 @@ class RuleManager {
                 modified = true;
             }
 
-            // 2. 기존 내장 규칙(blacktoon_*, toki_common)을 최신 v1.27.1 통합 스펙으로 자동 업그레이드
+            // 2. 기존 내장 규칙(blacktoon_*, toki_common)을 최신 v1.27.2 통합 스펙으로 자동 업그레이드
             parserRules = parserRules.map(r => {
-                if (builtInMap.has(r.id) && r._version !== '1.27.1') {
+                if (builtInMap.has(r.id) && r._version !== '1.27.2') {
                     modified = true;
-                    return { ...builtInMap.get(r.id), _version: '1.27.1' };
+                    return { ...builtInMap.get(r.id), _version: '1.27.2' };
                 }
                 return r;
             });
@@ -6849,7 +6849,7 @@ class RuleManager {
             }
 
             if (modified) {
-                console.log("[RuleManager] 🔄 v1.27.1 통합 파서 규칙(newtoki1.org & sbxh9.com 겸용) 자동 업그레이드 완료.");
+                console.log("[RuleManager] 🔄 v1.27.2 통합 파서 규칙(newtoki1.org & sbxh9.com 겸용) 자동 업그레이드 완료.");
                 this.saveParserRules(parserRules);
             }
         }
@@ -12413,7 +12413,7 @@ const installWorkerCloser = () => registerIpcListener(({ type, sourceEvent }) =>
 
 
 async function main() {
-    console.log("🚀 TokiDownloader Loaded (v1.27.1)");
+    console.log("🚀 TokiDownloader Loaded (v1.27.2)");
 
     // -- 0. Bootstrap UI Instances --
     const _logbox = ui/* LogBox */.ej.getInstance();

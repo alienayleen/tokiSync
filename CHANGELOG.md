@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v1.27.2] - 2026-12-28
+
+- **작성자 표시**: Tampermonkey 설치 화면에 원작자 이름만 나와 원작자 버전과 구분되지 않던 것을 `alienayleen (원작: pray4skylark)`로 바꿨습니다. 동작은 1.27.1과 같습니다.
+
 ## [v1.27.1] - 2026-12-28
 
 - **목차 정리 기본 적용 (`title-clean.js` `tocTitle`)**: 소설 EPUB·TXT의 목차에서 반복되는 작품명과 앞자리 0을 빼고 "7화"로 통일합니다. 소제목은 남기며, 목록 제목에 소제목이 없고 회차 페이지에 있으면 그것을 씁니다(`pickTocTitle`). 파일명은 그대로 둡니다.
