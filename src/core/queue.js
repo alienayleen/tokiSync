@@ -14,7 +14,7 @@ export const WORKER_STAGE = {
   SCROLLING: 'STAGE_SCROLLING',   // 지연 로딩 극복을 위한 강제 스크롤 중
   PARSING: 'STAGE_PARSING',       // 미디어 분석 및 복호화 처리 중
   DOWNLOADING: 'STAGE_DOWNLOADING',// XHR 이미지 다운로드 중
-  UPLOADING: 'STAGE_UPLOADING',   // 구글 드라이브 Resumable 업로드 중
+  UPLOADING: 'STAGE_UPLOADING',   // 부모 탭으로 전달·파일 조립·저장 중
   COMPLETED: 'STAGE_COMPLETED',   // 전체 태스크 성공 완료
   FAILED: 'STAGE_FAILED'          // 예외 및 수집 실패
 };
@@ -43,7 +43,7 @@ const closedCounts = new Map(); // Track closed counts for liveness check indepe
 export const _activeProcessing = new Set();
 
 // Tampermonkey 환경 및 Node.js/일반 브라우저 환경 간의 영속성 호환 래퍼
-const getRawQueue = () => {
+const readStoredQueue = () => {
   try {
     if (typeof GM_getValue !== 'undefined') {
       return GM_getValue(STORAGE_KEY, []);
@@ -58,7 +58,26 @@ const getRawQueue = () => {
   return [];
 };
 
+// [v1.27.0] 이미지 1장·로그 1줄마다 대기열 전체를 저장하던 병목 제거:
+//   진행률과 마지막 활동 시각은 이 탭의 메모리에만 두고, 저장소에는 5초에 한 번(또는 단계·상태가 바뀔 때) 씁니다.
+const liveProgress = new Map(); // id -> { progressPercent?, lastActivity }
+const PROGRESS_FLUSH_MS = 5000;
+let lastQueueSaveAt = 0;
+
+const getRawQueue = () => {
+  const queue = readStoredQueue();
+  if (liveProgress.size === 0) return queue;
+  return queue.map(item => {
+    const live = liveProgress.get(item.id);
+    if (!live || item.status !== 'processing' || (item.ownerTabId && item.ownerTabId !== TAB_ID) || live.lastActivity < (item.lastActivity || 0)) return item;
+    return { ...item, ...live };
+  });
+};
+
 const saveRawQueue = (queue) => {
+  // 저장하는 내용에 메모리 진행률이 이미 합쳐져 있으므로 비움
+  liveProgress.clear();
+  lastQueueSaveAt = Date.now();
   try {
     if (typeof GM_setValue !== 'undefined') {
       GM_setValue(STORAGE_KEY, queue);
@@ -69,6 +88,51 @@ const saveRawQueue = (queue) => {
   } catch (e) {
     console.error('[TokiSync Queue] Failed to save queue to storage:', e);
   }
+};
+
+/**
+ * 진행률·활동 시각만 갱신 (상태가 바뀌지 않는 잦은 신호용). 저장소 쓰기는 5초에 한 번으로 줄임
+ * @param {{ progressPercent?: number, stage?: string }} updates
+ */
+export const touchQueueItem = (id, updates = {}) => {
+  const item = getRawQueue().find(i => i.id === id);
+  if (!item || item.status !== 'processing') return false;
+  const now = Date.now();
+  if ((updates.stage && updates.stage !== item.stage) || now - lastQueueSaveAt >= PROGRESS_FLUSH_MS) {
+    return updateQueueItem(id, { ...updates, lastActivity: now });
+  }
+  liveProgress.set(id, { progressPercent: updates.progressPercent ?? item.progressPercent, lastActivity: now });
+  EventBus.emit(EVT.UPDATE_PROGRESS);
+  return true;
+};
+
+// [v1.27.0] 파서 규칙·작품 정보(약 3KB)를 회차마다 복사하지 않고 작품당 한 번만 저장하고, 회차에는 열쇠만 둡니다.
+const SHARED_KEY = 'TOKI_QUEUE_SHARED';
+const SHARED_KEEP_MS = 24 * 60 * 60 * 1000;
+
+const storeShared = (episodes, queue) => {
+  const all = gmGet(SHARED_KEY, {}) || {};
+  const now = Date.now();
+  const used = new Set(queue.map(i => i.sharedKey).filter(Boolean));
+  let changed = false;
+  for (const key of Object.keys(all)) {
+    if (!used.has(key) && now - (all[key].at || 0) > SHARED_KEEP_MS) { delete all[key]; changed = true; }
+  }
+  const keys = episodes.map(ep => {
+    const data = { matchedRule: ep.matchedRule || {}, seriesMetadata: ep.seriesMetadata || {} };
+    const key = tokiHash(JSON.stringify(data));
+    if (!all[key] || now - (all[key].at || 0) > SHARED_KEEP_MS / 2) { all[key] = { ...data, at: now }; changed = true; }
+    return key;
+  });
+  if (changed) gmSet(SHARED_KEY, all);
+  return keys;
+};
+
+/** 회차 항목에 공용 정보(파서 규칙·작품 정보)를 다시 붙여 돌려줌 (이전 버전이 저장한 항목은 그대로) */
+export const withSharedData = (item) => {
+  if (!item || !item.sharedKey) return item;
+  const shared = (gmGet(SHARED_KEY, {}) || {})[item.sharedKey] || {};
+  return { ...item, matchedRule: shared.matchedRule || {}, seriesMetadata: shared.seriesMetadata || {} };
 };
 
 // 32비트 FNV-1a 해시를 36진수 아스키 문자열로 변환하여 한글 유실 없는 고유 아스키 ID 보장
@@ -103,8 +167,9 @@ export const getQueue = () => {
 export const addEpisodesToQueue = (episodes, novelTitle, options = {}) => {
   const queue = getRawQueue();
   let addedCount = 0;
+  const sharedKeys = storeShared(episodes, queue);
 
-  episodes.forEach(ep => {
+  episodes.forEach((ep, epIdx) => {
     // FNV 해시를 적용하여 작품명 한글 유실을 차단하고 100% 안전한 고유 아스키 식별자 생성
     const hashPart = tokiHash(`${novelTitle}_${ep.episodeNum}`);
     const id = `toki_${hashPart}`;
@@ -113,16 +178,13 @@ export const addEpisodesToQueue = (episodes, novelTitle, options = {}) => {
       title: novelTitle,
       episodeTitle: ep.title,
       episodeUrl: ep.url,
-      episodeNum: ep.episodeNum || '',
-      folderId: ep.folderId || '',             // 구글 드라이브 스캔 위치 폴더 ID 보존
+      episodeNum: String(ep.episodeNum ?? ''),
       category: ep.category || 'Manga',       // 파서 룰 카테고리 (워커 targetType 판별용)
-      viewerCfg: ep.viewerCfg || {},           // 파서 룰 viewer 설정 (워커 이미지 셀렉터용)
       rootFolder: ep.rootFolder || '',
       destination: ep.destination || 'local',
       novelFormat: ep.novelFormat || 'epub',
-      matchedRule: ep.matchedRule || {},
+      sharedKey: sharedKeys[epIdx],            // 파서 규칙·작품 정보 (withSharedData로 읽음)
       protocolDomain: ep.protocolDomain || '',
-      seriesMetadata: ep.seriesMetadata || {},
       ownerTabId: ep.ownerTabId || options.ownerTabId || TAB_ID,
       isSingleVolume: Boolean(ep.isSingleVolume ?? options.isSingleVolume),
       mergeSessionId: ep.mergeSessionId || options.mergeSessionId || '', // [v1.27.0] 합본 세션 소속 (빈 값이면 개별 저장)
@@ -195,14 +257,6 @@ export const updateQueueItem = (id, updates) => {
 
 
 /**
- * 특정 큐 아이템의 실시간 진행률 고속 갱신
- */
-export const updateQueueItemProgress = (id, percent) => {
-  const sanitizedPercent = Math.min(100, Math.max(0, Math.round(percent)));
-  return updateQueueItem(id, { progressPercent: sanitizedPercent });
-};
-
-/**
  * 대기열 전체 초기화
  */
 export const clearQueue = () => {
@@ -264,28 +318,6 @@ export const removeCompletedAndFailedItems = (options = {}) => {
   // keepMergeItems: 합본 세션 소속 실패 항목은 "실패 회차 재시도" 판단을 위해 보존
   const filtered = queue.filter(item => (item.status !== 'completed' && item.status !== 'failed') || (keepMergeItems && item.mergeSessionId && item.status === 'failed'));
   saveRawQueue(filtered);
-};
-
-/**
- * 현재 대기열의 상태별 카운트 통계 조회
- */
-export const getQueueStats = () => {
-  const queue = getRawQueue();
-  const stats = {
-    total: queue.length,
-    pending: 0,
-    processing: 0,
-    completed: 0,
-    failed: 0
-  };
-
-  queue.forEach(item => {
-    if (stats[item.status] !== undefined) {
-      stats[item.status]++;
-    }
-  });
-
-  return stats;
 };
 
 // =============================================================
@@ -545,6 +577,8 @@ export const stopAllWorkers = (shouldClear = false) => {
     saveRawQueue(updatedQueue);
   }
 
+  EventBus.emit(EVT.QUEUE_STOP_ALL); // 대기리스트 자동 진행 중지 등
+
   // 3. 일시 정지 해제 및 크로스 탭 정지 동기화 트리거
   setQueuePaused(false);
   try {
@@ -676,6 +710,8 @@ export const runSchedulerOnce = async () => {
         // (saveRawQueue가 내부적으로 EVT.UPDATE_PROGRESS를 이미 발생시키므로 별도 emit 불필요.
         //  변경사항이 없을 때는 굳이 다시 쓰지 않아 리스너 재발화를 방지한다.)
         if (queue.some(item => item.status === 'completed' || item.status === 'failed')) {
+          const failed = queue.filter(item => item.status === 'failed');
+          if (failed.length > 0) EventBus.emit(EVT.QUEUE_FAILED_CLEARED, { items: failed });
           removeCompletedAndFailedItems();
         }
       }
@@ -736,7 +772,7 @@ export const runSchedulerOnce = async () => {
         });
         if (Date.now() - lastPopupBlockedNoticeAt > 60000) {
           lastPopupBlockedNoticeAt = Date.now();
-          EventBus.emit(EVT.NOTIFY_ERROR, { msg: '브라우저가 수집 창(팝업)을 차단했습니다.\n주소창의 팝업 차단 아이콘에서 이 사이트의 팝업을 "항상 허용"으로 바꾸면 30초 안에 자동으로 다시 시도합니다.' });
+          EventBus.emit(EVT.NOTIFY_ERROR, { urgent: true, msg: '브라우저가 수집 창(팝업)을 차단했습니다.\n주소창의 팝업 차단 아이콘에서 이 사이트의 팝업을 "항상 허용"으로 바꾸면 30초 안에 자동으로 다시 시도합니다.' });
         }
         scheduleWake(30500);
     }
@@ -781,7 +817,6 @@ const openEpisodePopup = (url, id, slotIndex = 0) => {
 };
 
 let isQueueSchedulerInitialized = false;
-export const isQueueSchedulerActive = () => isQueueSchedulerInitialized;
 
 /**
  * 이벤트 기반 백그라운드 세마포어 스케줄러 등록

@@ -1,27 +1,24 @@
-import { tokiDownload, processItem, parseRangeSpec, resumeQueuedWork, startChainDownload } from './downloader.js';
+import { tokiDownload, parseRangeSpec, resumeQueuedWork, prepareChain, launchChain, isChainRunning } from './downloader.js';
 import { getChains, removeChain, finishChainManually } from './chain.js';
 import { startTabHeartbeat, getOrphanItems, discardOrphanItems, getQueue, TAB_ID, runSchedulerOnce, isSameSiteFamily } from './queue.js';
 import { getPacingSummary, clearPacingCooldown, resetPacing } from './pacing.js';
-import { getMergeSessions, getMergeSessionProgress, finalizeMergeSession, discardMergeSession, resumeMergeSession, installMergeWatcher, MERGE_STATUS } from './merge-session.js';
+import { getMergeSessions, getMergeSessionProgress, finalizeMergeSession, discardMergeSession, installMergeWatcher, MERGE_STATUS } from './merge-session.js';
+import { initWaitlist, getWaitlist, addToWaitlist, removeFromWaitlist, moveUpInWaitlist, startNext, getWorkStatus, isWaitlistArmed } from './waitlist.js';
+import { getSaveFolderState, refreshSaveFolder } from './save-folder.js';
+import { numberEpisodes, findEpisode, isPrologueTitle, toEpisodeInt } from './episode-num.js';
 import { getAntiSleepState } from './anti_sleep.js';
-import { detectSite } from './detector.js'; 
-import { getConfig, setConfig, isConfigValid } from './config.js';
+import { detectSite } from './detector.js';
+import { getConfig, getViewerConfig, setConfig } from './config.js';
 import { MenuModal, LogBox } from './ui/index.js';
 import { logger } from './logger.js';
 import { extractEpisodeData } from './extractor.js';
-import { EpubBuilder } from './epub.js';
-import { CbzBuilder } from './cbz.js';
-import { TxtBuilder } from './txt.js';
-import { fetchHistory } from './gas.js';
 import { ParserFactory } from './parsers/ParserFactory.js';
 import { SubscriptionManager } from './parsers/SubscriptionManager.js';
-import { getOAuthToken, fetchHistoryDirect } from './network.js';
-
 import { EventBus, EVT } from './EventBus.js';
-import { getCommonPrefix, blobToArrayBuffer, saveFile } from './utils.js';
+import { blobToArrayBuffer, saveFile } from './utils.js';
 
 export async function main() {
-    console.log("🚀 TokiDownloader Loaded (New Core v1.26.4)");
+    console.log("🚀 TokiDownloader Loaded (v1.27.0)");
 
     // -- 0. Bootstrap UI Instances --
     const _logbox = LogBox.getInstance();
@@ -36,8 +33,7 @@ export async function main() {
     let _consoleActive = true;
 
     const CONSOLE_WHITELIST = [
-        '[TokiSync', '[WorkerController', '[DirectUpload', '[DirectHistory',
-        '[GAS]', '[Upload]', '[Local]', '[Native]',
+        '[TokiSync', '[WorkerController', '[Local]', '[Native]',
         '[Builder]', '[Cache]', '[Captcha]', '[ScrollEngine',
         '[Bridge]', '[Debug ', '[Notification]'
     ];
@@ -81,10 +77,8 @@ export async function main() {
 
     // -- Helper Functions for Menu Actions --
 
-    // -- Helper Functions for Menu Actions --
-
     const openViewer = () => {
-         const config = getConfig();
+         const config = getViewerConfig();
          const viewerUrl = "https://alienayleen.github.io/tokiSync/";
          const win = window.open(viewerUrl, "_blank");
          
@@ -98,102 +92,6 @@ export async function main() {
          } else {
              alert("팝업 차단을 해제해주세요.");
          }
-    };
-
-    const runThumbnailMigration = async () => {
-        if(!confirm("이 작업은 기존 다운로드된 작품들의 썸네일을 새로운 최적화 폴더(_Thumbnails)로 이동시킵니다.\n실행하시겠습니까? (서버 부하가 발생할 수 있습니다)")) return;
-        
-        const config = getConfig();
-        const win = window.open("", "MigrationLog", "width=600,height=800");
-        win.document.write("<h3>🚀 v1.4.0 Migration Started...</h3><pre id='log'></pre>");
-        
-        try {
-            GM_xmlhttpRequest({
-                method: 'POST',
-                url: config.gasUrl,
-                data: JSON.stringify({
-                    type: 'view_migrate_thumbnails',
-                    folderId: config.folderId,
-                    apiKey: config.apiKey,
-                    protocolVersion: 3
-                }),
-                onload: (res) => {
-                    try {
-                        const result = JSON.parse(res.responseText);
-                        if(result.status === 'success') {
-                            const logs = result.body.join('\n');
-                            win.document.getElementById('log').innerText = logs;
-                            alert("✅ 마이그레이션이 완료되었습니다!");
-                        } else {
-                            win.document.getElementById('log').innerText = "Failed: " + result.body;
-                            alert("❌ 오류 발생: " + result.body);
-                        }
-                    } catch (e) {
-                        win.document.getElementById('log').innerText = res.responseText;
-                        alert("❌ GAS 서버 오류");
-                    }
-                },
-                onerror: (err) => {
-                     win.document.getElementById('log').innerText = "Network Error";
-                     alert("❌ 네트워크 오류");
-                }
-            });
-        } catch(e) {
-            alert("오류: " + e.message);
-        }
-    };
-
-    const runKavitaMigration = async () => {
-        if (!confirm('구글 드라이브 내 모든 작품의 파일명과 폴더 구조를 Kavita 표준 규격으로 최적화하시겠습니까?\n(이 작업은 전체 라이브러리를 스캔하므로 다소 시간이 소요될 수 있습니다.)')) return;
-        
-        try {
-            logger.show();
-            logger.log('Kavita 구조 최적화 작업 요청 중...');
-            
-            const config = getConfig();
-            
-            if (!config.gasUrl) {
-                alert('GAS URL이 설정되지 않았습니다.');
-                return;
-            }
-
-            GM_xmlhttpRequest({
-                method: "POST",
-                url: config.gasUrl,
-                data: JSON.stringify({
-                    type: 'view_migrate_kavita',
-                    folderId: config.folderId,
-                    executeRename: true,
-                    apiKey: config.apiKey,
-                    protocolVersion: 3
-                }),
-                headers: {
-                    "Content-Type": "application/json"
-                },
-                onload: (res) => {
-                    try {
-                        const result = JSON.parse(res.responseText);
-                        if (result.status === 'success') {
-                            const logs = Array.isArray(result.body) ? result.body.join('\n') : result.body;
-                            logger.success(`작업 완료!\n로그:\n${logs}`);
-                            alert(`Kavita 구조 최적화 작업이 완료되었습니다.`);
-                        } else {
-                            logger.error(`작업 실패: ${result.body}`);
-                            alert(`실패: ${result.body}`);
-                        }
-                    } catch (parseErr) {
-                        logger.error(`응답 파싱 실패: ${parseErr.message}`);
-                    }
-                },
-                onerror: (err) => {
-                    logger.error(`네트워크 오류: ${err.statusText}`);
-                    alert('네트워크 오류 발생');
-                }
-            });
-        } catch (e) {
-            alert('오류 발생: ' + e.message);
-            console.error(e);
-        }
     };
 
     // -- 1. GM Menus (Must be registered early to prevent deadlocks) --
@@ -212,6 +110,8 @@ export async function main() {
     // [v1.27.0] 탭 생존 신호 기록 (다른 탭이 이 탭의 작업을 고아로 오인하지 않도록) + 합본 완료 감시
     startTabHeartbeat();
     installMergeWatcher();
+    initWaitlist(launchChain);
+    refreshSaveFolder().then(() => EventBus.emit(EVT.UPDATE_PROGRESS));
 
     // [v1.27.0] 이전에 멈춘 작업이 있으면 페이지 로드 시 알려줌 (생존 신호 판정이 끝나도록 잠시 뒤 검사)
     setTimeout(() => {
@@ -232,108 +132,21 @@ export async function main() {
     // [v1.27.0] 전체 회차 스캔 결과 (범위 미리보기용)
     let scannedEpisodeNums = null;
 
-    // -- History Sync (Async) & Cross-Tab Auto Refresh --
-    let lastSyncTime = Date.now();
-    let isSyncing = false;
-
-    const syncHistory = async () => {
-        if (isSyncing) return;
-        
-        const config = getConfig();
-        if (config.policy !== 'drive') {
-            return; // 드라이브 저장 정책이 아닐 경우 이력 동기화 무시 (로컬 스탠드얼론 최적화)
-        }
-
-        isSyncing = true;
-        try {
-            const parser = await ParserFactory.getParser();
-            if (!parser) return;
-            const list = await parser.getListItems({ allPages: false });
-            console.log(`[TokiSync] Found ${list.length} list items`);
-            if (list.length === 0) {
-                console.warn('[TokiSync] No list items found, skipping history sync');
-                return;
-            }
-
-            const first = parser.parseListItem(list[0]);
-            const last = parser.parseListItem(list[list.length - 1]);
-
-            const seriesId = parser.getSeriesId();
-
-            // Determine Root Folder Name (Unified with Downloader)
-            const rootFolder = parser.getFormattedTitle(seriesId, first.title, last.title, getCommonPrefix);
-
-            const category = siteInfo.category || 'Webtoon';
-
-            if (!isConfigValid()) {
-                console.log('[TokiSync] GAS 설정을 찾을 수 없어 이력 동기화를 건너뜁니다.');
-                return;
-            }
-
-            console.log(`[TokiSync] Fetching history for: ${rootFolder} (${category})`);
-            
-            // [v1.9.1] Use fetchHistoryDirect for faster & more reliable sync
-            const result = await fetchHistoryDirect(rootFolder, category);
-            
-            if (result.success) {
-                console.log(`[TokiSync] Received ${result.data.length} history items via Direct API`);
-                if (result.data.length > 0) {
-                    await markDownloadedItems(result.data);
-                } else {
-                    console.log('[TokiSync] No history items found in Drive');
-                }
-            } else {
-                // Fallback to Legacy GAS if Direct fails
-                console.warn('[TokiSync] Direct history fetch failed, trying legacy GAS relay...');
-                const legacyHistory = await fetchHistory(rootFolder, category);
-                if (legacyHistory && legacyHistory.length > 0) {
-                    await markDownloadedItems(legacyHistory);
-                }
-            }
-        } catch (e) {
-            console.warn('[TokiSync] History check failed:', e);
-        } finally {
-            isSyncing = false;
-            lastSyncTime = Date.now();
-        }
-    };
+    const planFrom = (start, endNum) => prepareChain({ startUrl: start.url, startNum: start.num, endNum, knownMaxNum: start.knownMaxNum || null, seriesTitleHint: start.seriesTitle || '' });
 
     // -- 1. Initialize MenuModal --
     new MenuModal({
-        onDownload: () => {}, // Not used directly, specific methods below
-        downloadAll: (forceOverwrite) => {
-            const config = getConfig();
-            tokiDownload(undefined, config.policy, forceOverwrite);
-        },
-        downloadRange: (spec, forceOverwrite) => {
-            const config = getConfig();
-            tokiDownload(spec, config.policy, forceOverwrite);
-        },
+        downloadRange: (spec) => tokiDownload(spec, getConfig().policy),
         openViewer: openViewer,
-        toggleLog: () => logger.toggle(),
         getConfig: getConfig,
         setConfig: setConfig,
-        getEpisodeRange: async () => {
-            const parser = await ParserFactory.getParser();
-            if (!parser) return { min: 1, max: 100 };
-            
-            const list = await parser.getListItems();
-            if (list.length > 0) {
-                const first = parser.parseListItem(list[0]);
-                const last = parser.parseListItem(list[list.length - 1]);
-                const min = Math.min(parseInt(first.num), parseInt(last.num));
-                const max = Math.max(parseInt(first.num), parseInt(last.num));
-                return { min, max };
-            }
-            return { min: 1, max: 100 };
-        },
         // ── [v1.27.0] 전체 회차 불러오기 ─────────────────────────
         scanEpisodes: async (onProgress) => {
             const parser = await ParserFactory.getParser();
             if (!parser) throw new Error('파서를 찾을 수 없습니다. 작품 목록 페이지에서 실행해 주세요.');
             const firstPage = await parser.getListItems({ allPages: false });
             const list = await parser.getListItems({ allPages: true, forceRefresh: true, onProgress });
-            const nums = list.map(li => parseInt(parser.parseListItem(li.element || li).num, 10)).filter(n => !isNaN(n) && n > 0);
+            const nums = numberEpisodes(list.map(li => parser.parseListItem(li.element || li))).map(p => p.n);
             scannedEpisodeNums = nums;
             const uniq = Array.from(new Set(nums)).sort((a, b) => a - b);
             const min = uniq.length ? uniq[0] : null;
@@ -350,15 +163,15 @@ export async function main() {
                 firstPageCount: firstPage.length,
                 min, max,
                 gaps,
-                noNumberCount: list.length - nums.length
+                zeroCount: nums.filter(n => n === 0).length
             };
         },
         previewRange: (spec) => {
             if (!scannedEpisodeNums) return null;
             const set = parseRangeSpec(spec);
-            if (!set) return { matched: scannedEpisodeNums.length, total: scannedEpisodeNums.length, all: true };
+            if (!set) return null;
             const matched = scannedEpisodeNums.filter(n => set.has(n)).length;
-            return { matched, total: scannedEpisodeNums.length, requested: set.size, all: false };
+            return { matched, total: scannedEpisodeNums.length, requested: set.size };
         },
         getLatestRangeSpec: (n) => {
             if (!scannedEpisodeNums || scannedEpisodeNums.length === 0) return '';
@@ -371,68 +184,80 @@ export async function main() {
             const parser = await ParserFactory.getParser();
             if (!parser) throw new Error('파서를 찾을 수 없습니다.');
             const list = await parser.getListItems({ allPages: false });
-            const want = parseInt(wantedNum, 10) > 0 ? parseInt(wantedNum, 10) : null;
+            const want = toEpisodeInt(wantedNum); // 0(프롤로그)도 지정한 회차로 봄. 비우면 null
+            const numbered = (items, complete = true) => numberEpisodes((items || []).map(li => parser.parseListItem(li.element || li)), { complete }).filter(p => p.src);
+            const maxOf = (items) => items.reduce((mx, p) => Math.max(mx, p.n), 0) || null;
+            const startAt = (item, source, extra = {}) => ({ url: item.src, num: item.n, title: item.title, source, ...extra });
+            const viaDropdown = async () => {
+                try {
+                    return typeof parser._collectViaViewerDropdown === 'function' ? numbered(await parser._collectViaViewerDropdown(list)) : [];
+                } catch (e) {
+                    console.warn('[TokiSync] 회차 드롭다운 탐색 실패:', e);
+                    return [];
+                }
+            };
             // 뷰어(회차) 페이지에서 실행한 경우: 현재 화부터
             if (!list || list.length === 0) {
                 const meta = parser.getViewerMetadata ? parser.getViewerMetadata(document) : {};
-                return { url: location.href, num: parseInt(meta.episodeNum, 10) || 1, title: meta.episodeTitle || '현재 화', source: 'current', seriesTitle: meta.seriesTitle || '' };
+                const num = parseInt(meta.episodeNum, 10) || (isPrologueTitle(meta.episodeTitle) ? 0 : 1);
+                return { url: location.href, num, title: meta.episodeTitle || '현재 화', source: 'current', seriesTitle: meta.seriesTitle || '' };
             }
-            const parsed = list.map(li => parser.parseListItem(li.element || li))
-                .map(p => ({ ...p, n: parseInt(p.num, 10) }))
-                .filter(p => p.src);
+            const parsed = numbered(list, false);
             // 목록 첫 페이지는 보통 최신 회차를 보여 주므로 가장 큰 번호를 "목록상 마지막 화"로 기억 (마지막 화 오판 방지)
-            const knownMaxNum = parsed.reduce((mx, p) => (p.n > mx ? p.n : mx), 0) || null;
+            const knownMaxNum = maxOf(parsed);
 
             // [v1.27.0] 지정한 회차부터: 지금 목록 → 전체 회차 목록(다른 페이지 포함) → 뷰어 회차 선택 목록 순으로 주소 찾기
-            if (want) {
-                const inPage = parsed.find(p => p.n === want);
-                if (inPage) return { url: inPage.src, num: want, title: inPage.title, source: 'list', knownMaxNum };
+            if (want !== null) {
+                const inPage = findEpisode(parsed, want);
+                if (inPage) return startAt(inPage, 'list', { knownMaxNum });
                 try {
-                    const all = await parser.getListItems({ allPages: true });
-                    const allParsed = (all || []).map(li => parser.parseListItem(li.element || li)).map(p => ({ ...p, n: parseInt(p.num, 10) })).filter(p => p.src);
-                    const hit = allParsed.find(p => p.n === want);
-                    const allMax = allParsed.reduce((mx, p) => (p.n > mx ? p.n : mx), 0) || knownMaxNum;
-                    if (hit) return { url: hit.src, num: want, title: hit.title, source: 'allPages', knownMaxNum: allMax };
+                    const all = numbered(await parser.getListItems({ allPages: true }));
+                    const hit = findEpisode(all, want);
+                    if (hit) return startAt(hit, 'allPages', { knownMaxNum: maxOf(all) || knownMaxNum });
                 } catch (e) {
                     console.warn('[TokiSync] 전체 회차 목록 탐색 실패:', e);
                 }
-                try {
-                    if (typeof parser._collectViaViewerDropdown === 'function') {
-                        const dd = await parser._collectViaViewerDropdown(list);
-                        const dp = (dd || []).map(li => parser.parseListItem(li)).map(p => ({ ...p, n: parseInt(p.num, 10) })).filter(p => p.src);
-                        const hit = dp.find(p => p.n === want);
-                        if (hit) return { url: hit.src, num: want, title: hit.title, source: 'dropdown', knownMaxNum };
-                    }
-                } catch (e) {
-                    console.warn('[TokiSync] 회차 드롭다운 탐색 실패:', e);
-                }
-                throw new Error(`${want}화 주소를 목록에서 찾지 못했습니다. ${want}화 페이지를 직접 연 다음, 시작 회차 칸을 비우고 버튼을 누르면 그 화부터 시작합니다.`);
+                const hit = findEpisode(await viaDropdown(), want);
+                if (hit) return startAt(hit, 'dropdown', { knownMaxNum });
+                const name = want === 0 ? '0화(프롤로그)' : `${want}화`;
+                throw new Error(`${name} 주소를 목록에서 찾지 못했습니다. ${name} 페이지를 직접 연 다음, 시작 회차 칸을 비우고 버튼을 누르면 그 화부터 시작합니다.`);
             }
 
-            const one = parsed.find(p => p.n === 1);
-            if (one) return { url: one.src, num: 1, title: one.title, source: 'list', knownMaxNum };
+            // 비워 두면 맨 처음부터: 프롤로그(0화)가 있으면 프롤로그, 없으면 1화
+            const firstOf = (items) => {
+                const zero = findEpisode(items, 0);
+                return zero && isPrologueTitle(zero.title) ? zero : findEpisode(items, 1);
+            };
+            const one = firstOf(parsed);
+            if (one) return startAt(one, 'list', { knownMaxNum });
             // 목록에 1화가 없으면: "첫화/첫회/1화" 버튼 → 뷰어 회차 선택 드롭다운 → 목록의 가장 앞 회차 순으로 시도
             const firstBtn = Array.from(document.querySelectorAll('a[href]')).find(a => {
                 const t = (a.textContent || '').replace(/\s+/g, '');
                 return /^(첫화|첫회|첫편|첫화보기|첫회보기|1화보기|1화)$/.test(t);
             });
             if (firstBtn) return { url: firstBtn.href, num: 1, title: '1화', source: 'firstButton', knownMaxNum };
-            try {
-                if (typeof parser._collectViaViewerDropdown === 'function') {
-                    const dd = await parser._collectViaViewerDropdown(list);
-                    if (dd && dd.length) {
-                        const dp = dd.map(li => parser.parseListItem(li)).map(p => ({ ...p, n: parseInt(p.num, 10) })).filter(p => p.src);
-                        const pick = dp.find(p => p.n === 1) || dp.reduce((a, b) => ((b.n || 1e9) < (a.n || 1e9) ? b : a), dp[0]);
-                        if (pick) return { url: pick.src, num: pick.n || 1, title: pick.title, source: 'dropdown', knownMaxNum };
-                    }
-                }
-            } catch (e) {
-                console.warn('[TokiSync] 회차 드롭다운 탐색 실패:', e);
-            }
-            const minItem = parsed.reduce((a, b) => ((b.n || 1e9) < (a.n || 1e9) ? b : a), parsed[0]);
-            return { url: minItem.src, num: minItem.n || 1, title: minItem.title, source: 'listMin', warn: true, knownMaxNum };
+            const earliest = (items) => {
+                const known = items.filter(p => p.n > 0);
+                return known.length ? known.reduce((a, b) => (b.n < a.n ? b : a)) : { ...items[items.length - 1], n: 1 };
+            };
+            const dropdown = await viaDropdown();
+            if (dropdown.length) return startAt(firstOf(dropdown) || earliest(dropdown), 'dropdown', { knownMaxNum });
+            return startAt(earliest(parsed), 'listMin', { warn: true, knownMaxNum });
         },
-        startChain: (start, endNum) => startChainDownload({ startUrl: start.url, startNum: start.num, endNum, knownMaxNum: start.knownMaxNum || null, seriesTitleHint: start.seriesTitle || '' }),
+        startChain: async (start, endNum) => launchChain(await planFrom(start, endNum)),
+        // ── [v1.27.0] 대기리스트 ─────────────────────────────────
+        addToWaitlist: async (start, endNum) => {
+            const plan = await planFrom(start, endNum);
+            if (isChainRunning(plan.seriesTitle)) throw new Error(`"${plan.seriesTitle}"은(는) 이미 받고 있습니다.`);
+            if (!addToWaitlist(plan)) throw new Error(`"${plan.seriesTitle}"은(는) 이미 대기리스트에 있습니다.`);
+            return { title: plan.seriesTitle, count: getWaitlist().length, idle: getWorkStatus() !== 'busy' };
+        },
+        startWaitlist: async () => {
+            if (getWorkStatus() === 'busy') throw new Error('지금 받는 작품이 끝나면 자동으로 시작합니다.');
+            if (!await startNext()) throw new Error('다른 탭에서 먼저 시작했거나 대기리스트가 비어 있습니다.');
+        },
+        removeFromWaitlist,
+        moveUpInWaitlist,
         // ── [v1.27.0] 중단된 작업 / 합본 세션 상태 ───────────────
         getWorkState: () => {
             const orphans = getOrphanItems();
@@ -471,6 +296,10 @@ export async function main() {
                 // 합본이 아닌(개별 저장) 순서대로 받기 중 멈춘 것
                 stalledChains: chains.filter(c => c.status === 'stalled' && !c.mergeSessionId).map(c => ({ id: c.id, title: c.seriesTitle, reason: c.stopReason })),
                 currentHost: hereHost,
+                waitlist: getWaitlist().map(({ id, plan }) => ({ id, title: plan.seriesTitle, startNum: plan.startNum, endNum: plan.endNum })),
+                waitlistStatus: getWorkStatus(),
+                waitlistArmed: isWaitlistArmed(),
+                saveFolder: getSaveFolderState(),
                 sessions,
                 antiSleep: getAntiSleepState(),
                 pacing: getPacingSummary(),
@@ -487,9 +316,6 @@ export async function main() {
             getChains().filter(c => c.mergeSessionId === sessionId).forEach(c => removeChain(c.id));
             await discardMergeSession(sessionId);
         },
-        migrateKavita: runKavitaMigration,
-        migrateThumbnails: runThumbnailMigration,
-        syncHistory: syncHistory,
         testNativeDownload: async () => {
             try {
                 const testBlob = new Blob(["TokiSync Native Mode Test File"], { type: "text/plain" });
@@ -535,69 +361,6 @@ export async function main() {
                 console.error(e);
             }
         },
-        downloadCurrent: async () => {
-            try {
-                logger.show();
-                logger.log('🚀 현재 에피소드 다운로드 시작...', 'System');
-                
-                const siteInfo = await detectSite();
-                const parser = await ParserFactory.getParser();
-                if (!parser) throw new Error('파서를 찾을 수 없습니다.');
-
-                // 1. 메타데이터 추출 (제목 등 확인용)
-                const metadata = await extractEpisodeData(document, parser, siteInfo, false);
-                const title = metadata.episodeTitle || "Current_Episode";
-                const seriesTitle = metadata.seriesTitle || "Unknown_Series";
-
-                // 2. 빌더 생성 (카테고리에 따라)
-                const isNovel = (siteInfo.category === 'Novel' || siteInfo.category === 'novel');
-                let builder;
-                let extension = 'cbz';
-                if (isNovel) {
-                    const novelFormat = getConfig().novelFormat || 'epub';
-                    builder = novelFormat === 'txt' ? new TxtBuilder() : new EpubBuilder(seriesTitle, { author: "TokiSync" });
-                    extension = novelFormat;
-                } else {
-                    builder = new CbzBuilder(title);
-                }
-
-                // 3. 임시 아이템 객체 생성 (processItem 호환용)
-                const tempItem = {
-                    title: title,
-                    src: document.URL,   // processItem에서 item.src 참조 (API 복호화 포함)
-                    url: document.URL,   // 하위 호환성 유지
-                    num: metadata.episodeNum || "0000"
-                };
-
-                const config = getConfig();
-                const destination = (config.policy === 'native') ? 'native' : (config.policy === 'drive' ? 'drive' : 'local');
-
-                // 4. 단건 다운로드 실행 (현재 페이지의 document를 직접 전달)
-                await processItem(tempItem, builder, siteInfo, null, parser, seriesTitle, document, "", destination);
-
-                // 5. 파일 생성 및 저장
-                logger.log('💾 파일 생성 및 저장 중...', 'System');
-                
-                const zip = await builder.build({
-                    series: seriesTitle,
-                    title: title,
-                    number: tempItem.num
-                });
-                
-                const blob = await zip.generateAsync({ type: "blob" });
-                const cleanSeries = (seriesTitle && seriesTitle !== 'Unknown_Series' && seriesTitle !== 'UnknownSeries') ? seriesTitle.trim() : '';
-                const effectiveTitle = (cleanSeries && !title.includes(cleanSeries)) ? `${cleanSeries} ${title}`.trim() : title;
-                const paddedNum = String(tempItem.num || '0000').padStart(4, '0');
-                const filename = `${paddedNum} - ${effectiveTitle}`;
-
-                await saveFile(blob, filename, 'local', extension, { category: siteInfo.category });
-                logger.success('✅ 다운로드 완료!', 'System');
-
-            } catch (e) {
-                logger.error(`❌ 다운로드 실패: ${e.message}`, 'System');
-                console.error(e);
-            }
-        }
     });
 
 
@@ -631,15 +394,6 @@ export async function main() {
                             payload = res.responseText;
                         }
 
-                        // [v1.7.0] Cross-tab 상태 갱신 인지: Viewer가 GAS에 뭔가 썼을 경우 (업로드 / 이력 갱신)
-                        if (options.data && typeof options.data === 'string') {
-                            if (options.data.includes('"type":"upload"') || options.data.includes('"type":"view_update_cache"')) {
-                                if (typeof payload === 'string' && payload.includes('"status":"success"')) {
-                                    if (typeof GM_setValue !== 'undefined') GM_setValue("TOKI_HISTORY_DIRTY", Date.now());
-                                }
-                            }
-                        }
-
                         sourceWindow.postMessage({
                             type: 'TOKI_BRIDGE_RESPONSE',
                             requestId: requestId,
@@ -666,23 +420,6 @@ export async function main() {
         }
     });
 
-    // Initial load
-    console.log('[TokiSync] Starting history sync...');
-    syncHistory();
-
     // Background subscription check (silent)
     SubscriptionManager.checkOnce();
-
-    // Cross-tab sync listener
-    document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible") {
-            if (typeof GM_getValue !== 'undefined') {
-                const dirtyTime = GM_getValue("TOKI_HISTORY_DIRTY", 0);
-                if (dirtyTime > lastSyncTime) {
-                    console.log(`[TokiSync] 다른 탭에서 이력 갱신 감지! 백그라운드 새로고침 수행...`);
-                    syncHistory();
-                }
-            }
-        }
-    });
 }

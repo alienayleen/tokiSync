@@ -105,13 +105,6 @@ export function validateNonce(nonce) {
 }
 
 /**
- * Get the stored origin for a worker.
- */
-export function getWorkerOrigin(workerId) {
-    return _trustedWorkerOrigins.get(workerId) || null;
-}
-
-/**
  * Send message from Parent to Worker popup
  * @param {Window} workerRef Reference to the worker popup window
  * @param {string} type Message type (without prefix, e.g. 'START_EXTRACTION')

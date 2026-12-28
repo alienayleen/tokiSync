@@ -106,7 +106,7 @@ const rangeLabelOf = (items) => {
  * @param {'novelVolume'|'zipOfFiles'} opts.kind
  * @param {string} opts.seriesTitle 큐 아이템 title(= getQueueItemId 키)로 사용된 작품명
  * @param {Array<{id:string,num:string,title:string,url:string}>} opts.items 오름차순 정렬된 회차 목록
- * @param {object} opts.template 큐 재등록에 필요한 공통 필드 (category, viewerCfg, matchedRule, protocolDomain, novelFormat, destination, rootFolder, seriesMetadata, folderId)
+ * @param {object} opts.template 큐 재등록에 필요한 공통 필드 (category, matchedRule, protocolDomain, novelFormat, destination, rootFolder, seriesMetadata)
  */
 export const createMergeSession = (opts) => {
     const id = `merge_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -219,6 +219,13 @@ export const checkMergeSessions = async () => {
             patchSession(session.id, { status: MERGE_STATUS.ATTENTION });
             continue;
         }
+        // [v1.27.0 수정] 순서대로 받기가 아직 "끝남"으로 판정되지 않았는데 받을 회차가 없으면 도중에 끊긴 것이므로 자동 저장하지 않음
+        const unfinishedChain = readChainsRaw().find(c => c.mergeSessionId === session.id && c.status !== 'done');
+        if (unfinishedChain && prog.failed === 0) {
+            patchSession(session.id, { status: MERGE_STATUS.ATTENTION });
+            logger.warn(`⏸️ [합본] ${session.displayTitle}: 마지막 화까지 받았는지 확인되지 않아 저장을 보류했습니다. "이어받기"를 누르면 다음화부터 이어 받고, 여기까지만 필요하면 "지금 합본 저장"을 눌러 주세요.`, 'Merge');
+            continue;
+        }
         // [v1.27.0 수정] 이어받기 직후 새로 받은 회차가 하나도 없는데 저장되어 "갑자기 다운로드"되던 문제 방지:
         //   이어받은 뒤 실제로 회차를 받아 보관한 경우에만 자동 합본 저장 (그 외에는 "지금 합본 저장"으로 직접 저장)
         const resumedWithoutProgress = session.resumedAt && !(session.lastStoredAt > session.resumedAt);
@@ -253,8 +260,9 @@ export const installMergeWatcher = () => {
     if (watcherInstalled) return;
     watcherInstalled = true;
     EventBus.on(EVT.UPDATE_PROGRESS, () => {
+        // 이미 검사가 예약되어 있으면 저장소를 다시 읽지 않고 예약만 미룸
         // 진행 중인 세션이 있을 때만 감시 (불필요한 타이머 생성 방지)
-        if (getMergeSessions().some(s => s.ownerTabId === TAB_ID && s.status === MERGE_STATUS.RUNNING)) {
+        if (checkTimer || getMergeSessions().some(s => s.ownerTabId === TAB_ID && s.status === MERGE_STATUS.RUNNING)) {
             scheduleMergeCheck();
         }
     });
@@ -430,6 +438,9 @@ export const resumeMergeSession = async (sessionId, options = {}) => {
     }
 
     // 3. 대기열에서 빠진 미보관 회차 재등록
+    // [v1.27.0 수정] 순서대로 받기 회차는 체인 정보(chainId·chainSeq)를 함께 되살림. 빠지면 그 회차만 받고 다음화로 넘어가지 못해
+    //   "모두 받음"으로 오인하고 합본을 바로 저장했습니다 (캡차로 재시도를 모두 소진한 뒤 이어받을 때 발생).
+    const chain = readChainsRaw().find(c => c.mergeSessionId === sessionId);
     const toAdd = session.items
         .filter(it => !storedSet.has(it.id) && !inQueueIds.has(it.id))
         .map(it => ({
@@ -438,7 +449,8 @@ export const resumeMergeSession = async (sessionId, options = {}) => {
             url: targetOrigin ? rewriteUrlOrigin(it.url, targetOrigin, { force: forceOrigin }) : it.url,
             episodeNum: it.num,
             protocolDomain: targetOrigin || session.template.protocolDomain,
-            mergeSessionId: sessionId
+            mergeSessionId: sessionId,
+            ...(chain && it.seq ? { chainId: chain.id, chainSeq: it.seq } : {})
         }));
     if (toAdd.length > 0) {
         addEpisodesToQueue(toAdd, session.seriesTitle, { ownerTabId: TAB_ID, mergeSessionId: sessionId });

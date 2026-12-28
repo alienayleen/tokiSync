@@ -8,7 +8,7 @@ const METADATA_MAIN = `// ==UserScript==
 // @name         TokiSync (Link to Drive)
 // @namespace    http://tampermonkey.net/
 // @version      ${pkg.components.script}
-// @description  Toki series sites -> Google Drive syncing tool (Bundled)
+// @description  웹툰·웹소설을 회차별 또는 합본 파일(EPUB/CBZ/ZIP)로 저장합니다
 // @author       pray4skylark
 // @updateURL    https://alienayleen.github.io/tokiSync/tokiSync.user.js
 // @downloadURL  https://alienayleen.github.io/tokiSync/tokiSync.user.js
@@ -22,7 +22,6 @@ const METADATA_MAIN = `// ==UserScript==
 // @include      *://*toon*/*
 // @include      *://*sbxh*/*
 // @include      *://*ntk*/*
-// @match        https://script.google.com/*
 // @match        https://*.github.io/tokiSync/*
 // @match        https://alienayleen.github.io/tokiSync/*
 // @include      http://localhost:*/*

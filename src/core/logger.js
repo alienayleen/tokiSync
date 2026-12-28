@@ -40,8 +40,9 @@ export const logger = {
         console.error(`[critical][${tag}] ${msg}`);
     },
 
+    /** 대시보드가 닫혀 있으면 엶. 이미 열려 있으면 앞으로 끌어오지 않음 */
     show() {
-        EventBus.emit(EVT.OPEN_DASHBOARD);
+        EventBus.emit(EVT.OPEN_DASHBOARD, { keep: true });
     },
 
     toggle() {

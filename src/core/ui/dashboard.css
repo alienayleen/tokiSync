@@ -1,0 +1,161 @@
+/* TokiSync 대시보드 화면 (공용 부품·규칙 편집기 스타일은 ui.css) */
+#toki-dashboard-popup {
+    --d-bg: #f2f4f6;
+    --d-card: #ffffff;
+    --d-fill: #f2f4f6;
+    --d-fill-hover: #e5e8eb;
+    --d-line: #e5e8eb;
+    --d-text: #191f28;
+    --d-sub: #5b6573;
+    --d-main: #2f6fed;
+    --d-main-btn: #2563eb;
+    --d-main-hover: #1d4fc4;
+    --d-warn: #8a5200;
+    --d-warn-bg: #fff3dc;
+    --d-err: #c8291e;
+    --d-ok: #08704a;
+    color-scheme: light dark;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    background: var(--d-bg);
+    color: var(--d-text);
+    font: 15px/1.5 "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Segoe UI", sans-serif;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+}
+#toki-dashboard-popup button, #toki-dashboard-popup input, #toki-dashboard-popup select { font: inherit; }
+#toki-dashboard-popup :focus-visible { outline: 2px solid var(--d-main); outline-offset: 2px; }
+
+/* 탭 */
+#toki-dashboard-popup .toki-tabs { display: flex; gap: 2px; flex: none; margin: 16px 16px 0; padding: 4px; border: 0; border-radius: 14px; background: var(--d-fill-hover); }
+#toki-dashboard-popup .toki-tab-btn { flex: 1; height: 36px; padding: 0 4px; border: 0; border-radius: 10px; background: none; box-shadow: none; color: var(--d-sub); font-size: 14px; font-weight: 600; cursor: pointer; display: block; white-space: nowrap; transition: none; }
+#toki-dashboard-popup .toki-tab-btn:hover { color: var(--d-text); }
+#toki-dashboard-popup .toki-tab-btn.active { background: var(--d-card); color: var(--d-text); }
+#toki-dashboard-popup .toki-tab-btn.has-error::after { content: ''; display: inline-block; width: 7px; height: 7px; margin-left: 5px; border-radius: 50%; background: var(--d-err); vertical-align: middle; }
+/* min-height 0: 창 높이에 맞춰 본문만 스크롤 */
+#toki-dashboard-popup .toki-modal-body { flex: 1; min-height: 0; overflow-y: auto; }
+#toki-dashboard-popup .toki-tab-content { padding: 16px; animation: none; }
+
+/* 진행 막대: 받는 동안 어느 탭에서나 보임 */
+#toki-inline-progress { flex: none; padding: 14px 20px; background: var(--d-card); }
+.toki-now-row { display: flex; align-items: center; gap: 10px; }
+#toki-inline-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+#toki-inline-percent { color: var(--d-sub); font-variant-numeric: tabular-nums; }
+#toki-dashboard-popup .toki-now-bar { height: 4px; margin-top: 8px; border-radius: 2px; background: var(--d-line); overflow: hidden; }
+#toki-inline-bar { width: 0; height: 100%; background: var(--d-main); transition: width .3s ease; }
+
+/* 카드와 입력 */
+#toki-dashboard-popup .toki-card { background: var(--d-card); border-radius: 20px; padding: 20px; margin-bottom: 12px; }
+#toki-dashboard-popup .toki-card h2 { margin: 0 0 14px; font-size: 17px; letter-spacing: -.01em; font-weight: 700; }
+#toki-dashboard-popup .toki-help { margin: 0 0 12px; font-size: 13px; color: var(--d-sub); }
+#toki-dashboard-popup .toki-help-after { margin: 6px 0 0; font-size: 12.5px; color: var(--d-sub); }
+#toki-dashboard-popup .toki-field { margin-top: 14px; }
+#toki-dashboard-popup .toki-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+#toki-dashboard-popup .toki-label { display: block; margin: 0 0 6px; font-size: 13px; font-weight: 500; color: var(--d-sub); }
+#toki-dashboard-popup .toki-input, #toki-dashboard-popup .toki-select { width: 100%; height: 48px; padding: 0 14px; border: 1px solid transparent; border-radius: 12px; background-color: var(--d-fill); box-shadow: none; transition: none; font-size: 15px; font-weight: 500; color: var(--d-text) !important; }
+#toki-dashboard-popup .toki-select { padding-right: 28px; }
+#toki-dashboard-popup .toki-input:focus, #toki-dashboard-popup .toki-select:focus { background-color: var(--d-fill); border-color: var(--d-main); outline: 2px solid rgba(36, 87, 214, .2); outline-offset: 0; }
+#toki-dashboard-popup .toki-input:hover, #toki-dashboard-popup .toki-select:hover { background-color: var(--d-fill-hover); }
+#toki-dashboard-popup .toki-input::placeholder { color: #6d7785; font-weight: 400; }
+
+/* 버튼: 주(파랑) / 보조(흰색) / 위험(빨강 글씨) */
+#toki-dashboard-popup .toki-btn { min-height: 48px; padding: 0 16px; border: 0; border-radius: 12px; background: var(--d-fill); color: var(--d-text); font-weight: 600; cursor: pointer; }
+#toki-dashboard-popup .toki-btn:hover { background: var(--d-fill-hover); }
+#toki-dashboard-popup .toki-btn:disabled { opacity: .5; cursor: default; }
+#toki-dashboard-popup .toki-btn.is-main { background: var(--d-main-btn); color: #fff; }
+#toki-dashboard-popup .toki-btn.is-main:hover { background: var(--d-main-hover); }
+#toki-dashboard-popup .toki-btn.is-danger { color: var(--d-err); }
+#toki-dashboard-popup .toki-btn.is-small { min-height: 34px; padding: 0 12px; border-radius: 10px; font-size: 13px; }
+#toki-dashboard-popup .toki-row { display: flex; gap: 8px; margin-top: 12px; }
+#toki-dashboard-popup .toki-row > .toki-btn { flex: 1; }
+#toki-dashboard-popup .toki-chip { min-height: 34px; padding: 0 12px; border: 0; border-radius: 10px; background: var(--d-fill); color: var(--d-text); font-size: 13px; font-weight: 600; cursor: pointer; }
+#toki-dashboard-popup .toki-chip:hover { background: var(--d-fill-hover); color: var(--d-text); }
+#toki-dashboard-popup .is-warn .toki-chip { background: var(--d-card); }
+#toki-dashboard-popup .toki-chip:disabled { opacity: .5; cursor: default; }
+#toki-dashboard-popup .toki-quick-range { margin-top: 8px; }
+#toki-dashboard-popup .toki-range-preview:empty { display: none; }
+#toki-dashboard-popup .toki-scan-summary { margin: 10px 0 0; padding: 0; border: 0; background: none; font-size: 13px; color: var(--d-sub); }
+#toki-dashboard-popup .toki-scan-warn { color: var(--d-warn); }
+#toki-dashboard-popup .toki-range-preview { margin: 6px 0 0; font-size: 13px; color: var(--d-main); }
+
+/* 알림과 작업 카드 */
+#toki-notices { flex: none; max-height: 40vh; overflow-y: auto; }
+.toki-notice { display: flex; gap: 10px; align-items: flex-start; margin: 12px 16px 0; padding: 12px 12px 12px 16px; border-radius: 14px; background: var(--d-warn-bg); color: var(--d-text); font-size: 13px; white-space: pre-line; }
+.toki-notice > span { flex: 1; min-width: 0; }
+#toki-dashboard-popup .toki-work-panel { gap: 10px; margin-bottom: 12px; }
+#toki-dashboard-popup .toki-work-card { color: var(--d-text); padding: 16px 20px; border: 0; border-radius: 20px; background: var(--d-card); font-size: 13px; line-height: 1.55; }
+#toki-dashboard-popup .toki-work-card.is-warn { background: var(--d-warn-bg); }
+#toki-dashboard-popup .toki-work-title { font-size: 15px; }
+#toki-dashboard-popup .toki-work-meta { color: var(--d-sub); }
+#toki-dashboard-popup .toki-work-actions { margin-top: 10px; }
+.toki-waitlist-row { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.toki-waitlist-row > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--d-text); }
+
+/* 진행 탭 */
+#toki-dashboard-popup .toki-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+#toki-dashboard-popup .toki-head h2 { margin: 0; font-size: 15px; font-weight: 700; }
+#toki-dashboard-popup #toki-logbox-progress { padding: 0; border: 0; background: none; }
+#toki-dashboard-popup #toki-progress-workers-list { max-height: none; padding: 0; margin: 0; overflow: visible; }
+#toki-dashboard-popup .toki-worker-progress-item { margin: 0 0 10px; padding: 16px 20px; border: 0; border-radius: 20px; background: var(--d-card); box-shadow: none; }
+#toki-dashboard-popup .toki-worker-info { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; }
+#toki-dashboard-popup .toki-worker-title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#toki-dashboard-popup .toki-worker-stage { flex: none; padding: 0; background: none; color: var(--d-sub); font-size: 13px; }
+#toki-dashboard-popup .toki-worker-bar-bg { height: 4px; margin-top: 8px; border-radius: 2px; background: var(--d-line); overflow: hidden; }
+#toki-dashboard-popup .toki-worker-bar-fill { height: 100%; background: var(--d-main); }
+#toki-dashboard-popup #toki-progress-queue-section { margin: 0; padding: 0; border: 0; border-radius: 20px; background: var(--d-card); overflow: hidden; }
+#toki-dashboard-popup #toki-progress-queue-list { max-height: none; padding: 0; gap: 0; display: block; }
+#toki-dashboard-popup .toki-queue-list-item { padding: 9px 12px 9px 20px; margin: 0; border: 0; border-radius: 0; background: none; box-shadow: none; transform: none; content-visibility: auto; contain-intrinsic-size: auto 46px; }
+#toki-dashboard-popup .toki-queue-list-item + .toki-queue-list-item { border-top: 1px solid var(--d-line); }
+#toki-dashboard-popup .toki-queue-item-title { font-size: 14px; color: var(--d-text); }
+#toki-dashboard-popup .toki-badge { flex: none; min-width: 44px; margin: 0; padding: 2px 7px; border-radius: 5px; font-size: 12px; font-weight: 600; text-align: center; border: 0; background: var(--d-fill); color: var(--d-sub); }
+#toki-dashboard-popup .toki-badge-processing { color: var(--d-main); }
+#toki-dashboard-popup .toki-badge-completed { color: var(--d-ok); }
+#toki-dashboard-popup .toki-badge-failed { color: var(--d-err); }
+#toki-dashboard-popup .toki-queue-item-delete { border: 0; background: none; min-width: 30px; min-height: 30px; border-radius: 6px; font-size: 16px; line-height: 1; color: var(--d-sub); cursor: pointer; }
+#toki-dashboard-popup .toki-queue-item-delete:hover { background: var(--d-fill); color: var(--d-err); transform: none; }
+#toki-dashboard-popup .toki-empty-queue-msg { padding: 40px 20px; border: 0; border-radius: 20px; background: var(--d-card); text-align: center; color: var(--d-sub); }
+#toki-dashboard-popup .toki-empty-queue-msg p { margin: 4px 0 0; font-size: 13px; color: var(--d-sub); }
+
+/* 로그 탭 */
+#toki-dashboard-popup #toki-tab-logs.active { display: flex; flex-direction: column; height: 100%; }
+#toki-dashboard-popup #toki-dashboard-log-section { display: flex; flex-direction: column; flex: 1; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 20px; background: var(--d-card); overflow: hidden; }
+.toki-log-tabs { display: flex; align-items: center; gap: 2px; flex: none; padding: 6px 8px; border-bottom: 1px solid var(--d-line); }
+.toki-log-tab-btn, .toki-log-tabs-right button { min-height: 30px; padding: 0 10px; border: 0; border-radius: 6px; background: none; color: var(--d-sub); font-size: 13px !important; font-weight: 600; cursor: pointer; }
+.toki-log-tab-btn:hover, .toki-log-tabs-right button:hover { color: var(--d-text); }
+.toki-log-tab-btn.active { background: var(--d-bg); color: var(--d-text); }
+.toki-log-tabs-right { margin-left: auto; }
+.toki-log-panel { display: none; flex: 1; min-height: 0; overflow-y: auto; margin: 0; padding: 6px 0; list-style: none; }
+.toki-log-panel.active { display: block; }
+.toki-log-panel li { padding: 4px 14px; font-size: 12.5px; list-style: none; color: var(--d-text); }
+.toki-log-panel li.error, .toki-log-panel li.critical { color: var(--d-err); }
+.toki-log-panel li.warn { color: var(--d-warn); }
+.toki-log-panel li.success { color: var(--d-ok); }
+#toki-debug-console-header { display: flex; align-items: center; gap: 10px; padding: 4px 14px 8px; font-size: 12.5px; color: var(--d-sub); }
+.toki-console-toggle-btn { min-height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: var(--d-fill); color: var(--d-text); cursor: pointer; }
+#toki-debug-console-content { margin: 0; padding: 0; }
+
+/* 설정 탭 */
+#toki-dashboard-popup .toki-save-bar { position: sticky; bottom: 0; margin: 0 -16px -16px; padding: 12px 16px 16px; background: var(--d-bg); }
+#toki-dashboard-popup .toki-save-bar .toki-btn { width: 100%; }
+#toki-dashboard-popup .toki-range { width: 100%; margin: 6px 0 0; accent-color: var(--d-main); }
+#toki-dashboard-popup .toki-helper-box-blue { margin-top: 10px; padding: 10px 12px; border: 0; border-radius: 12px; background: var(--d-fill); font-size: 13px; }
+#toki-dashboard-popup .toki-stack { display: grid; gap: 8px; }
+
+@media (max-width: 380px) {
+    #toki-dashboard-popup .toki-cols { grid-template-columns: 1fr; }
+    #toki-dashboard-popup .toki-row { flex-wrap: wrap; }
+}
+@media (prefers-reduced-motion: reduce) { #toki-dashboard-popup * { transition: none !important; } }
+
+/* 시스템이 어두운 화면이면 따라감 */
+@media (prefers-color-scheme: dark) {
+    #toki-dashboard-popup {
+        --d-bg: #101317; --d-card: #1b2026; --d-fill: #282f38; --d-fill-hover: #343d48; --d-line: #2b333d;
+        --d-text: #edf0f3; --d-sub: #a3adba; --d-main: #7aa5ff;
+        --d-warn: #f0b95b; --d-warn-bg: #362a14; --d-err: #ff8f85; --d-ok: #5fd0a0;
+    }
+    #toki-dashboard-popup .toki-tabs { background: var(--d-card); }
+    #toki-dashboard-popup .toki-tab-btn.active { background: var(--d-fill-hover); }
+    #toki-dashboard-popup .toki-input::placeholder { color: #98a2b0; }
+}

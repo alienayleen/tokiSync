@@ -103,6 +103,6 @@ export function isGenericEpisodeTitle(title, seriesTitle = '') {
 export function cleanEpisodeTitle(title, num, seriesTitle = '') {
     const s = stripSiteBrand(String(title || '')).trim();
     if (!isGenericEpisodeTitle(s, seriesTitle)) return s;
-    const n = parseInt(String(num || '').replace(/_.*/, ''), 10);
-    return Number.isFinite(n) && n > 0 ? `${n}화` : (s || String(title || '').trim());
+    const n = parseInt(String(num ?? '').replace(/_.*/, ''), 10);
+    return Number.isFinite(n) && n >= 0 ? `${n}화` : (s || String(title || '').trim());
 }

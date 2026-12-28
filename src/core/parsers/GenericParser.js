@@ -1,3 +1,4 @@
+import { isPrologueTitle } from '../episode-num.js';
 import { BaseParser } from './BaseParser.js';
 import { extractDeepNovelText } from '../utils.js';
 import { stripSiteBrand } from '../title-clean.js';
@@ -1181,9 +1182,10 @@ export class GenericParser extends BaseParser {
                     epHref = `${seriesBasePath}/${rawVal}`;
                 }
                 const numMatch = titleTxt.match(/(\d+)\s*(?:화|회|편|권)/) || titleTxt.match(/^(\d+)/);
-                const inferredNum = numMatch ? numMatch[1] : String(bestOptions.length - idx);
+                const inferredNum = numMatch ? numMatch[1] : (isPrologueTitle(titleTxt) ? '0' : String(bestOptions.length - idx));
                 const fakeLi = {
                     _tokiEffectiveNum: inferredNum,
+                    _tokiRawNum: inferredNum,
                     tagName: 'LI',
                     textContent: titleTxt,
                     innerText: titleTxt,
@@ -1234,19 +1236,23 @@ export class GenericParser extends BaseParser {
             num = match[1];
         } else {
             const titleNumMatch = title.match(/(\d+)\s*(?:화|회|편|권)/) || title.match(/^(\d+)/) || title.match(/\((\d+)\)/);
-            if (titleNumMatch) num = titleNumMatch[1];
+            // 번호 칸에 "프롤로그"처럼 숫자가 아닌 말만 있으면 0
+            num = titleNumMatch ? titleNumMatch[1] : "0";
         }
 
         if (subRaw) {
             num = `${num}_${subRaw}`;
         }
 
+        // 목록에서 직접 읽은 번호. 다운로드 때 붙인 번호(_tokiEffectiveNum)와 구분해, 다시 번호를 매겨도 밀리지 않게 함
+        const rawNum = (el && el._tokiRawNum) || num;
         if (el && el._tokiEffectiveNum) {
             num = el._tokiEffectiveNum;
         }
 
         return {
             num: num,
+            rawNum,
             title: title,
             src: this.getAbsoluteUrl(src),
             element: el

@@ -66,6 +66,7 @@ export const EVT = {
     // ── Queue → Core 방향 ─────────────────────────────────
     QUEUE_TOGGLE_PAUSE: 'queue:toggle_pause', // 일시정지/재개
     QUEUE_STOP_ALL:     'queue:stop_all',    // 전체 중단
+    QUEUE_FAILED_CLEARED: 'queue:failed-cleared', // { items } 모두 끝난 뒤 자동 정리되는 실패 회차
     QUEUE_CLEAR:        'queue:clear',      // 완료 항목 정리
     QUEUE_RESET:        'queue:reset',      // 대기열 전체 초기화
     QUEUE_REMOVE_ITEM:  'queue:remove_item', // 개별 항목 제거

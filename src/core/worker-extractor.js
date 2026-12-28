@@ -521,6 +521,14 @@ export function initWorkerExtractor() {
                         downloadedData = await runImageDownloads(finalImages.map(img => img.url));
                     }
 
+                    // [v1.27.0 수정] 이미지가 하나도 없는 회차를 성공으로 치면 차단·오류 화면이 빈 회차로 저장되고
+                    //   다음화 링크도 없어 "마지막 화"로 오판합니다 → 실패로 보고해 다시 시도하게 함
+                    if (!downloadedData.some(d => d && d.data)) {
+                        throw new Error(finalImages.length === 0
+                            ? '회차 이미지를 찾지 못했습니다. (캡차·차단 화면이거나 페이지 구조가 다를 수 있음)'
+                            : `이미지 ${finalImages.length}장을 모두 받지 못했습니다.`);
+                    }
+
                     // Placeholders Bypass Integration
                     const mergedData = downloadedData.map((downloadedItem, idx) => {
                         const originalInfo = finalImages[idx];
@@ -639,9 +647,10 @@ export function initWorkerExtractor() {
                         }
 
                         // 2. 일반 환경 Fallback 폴링 가동
+                        //    저장소 변경 알림을 쓸 수 있으면 놓친 경우만 대비해 3초에 한 번만 확인
                         fallbackInterval = setInterval(() => {
                             checkStateAndClose(getQueue());
-                        }, 500);
+                        }, stateListenerId ? 3000 : 500);
                     }
                 }, `worker_ack_${queueId}`);
 

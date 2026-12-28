@@ -3,7 +3,7 @@
  * - /webtoon/100            : 작품 목록 (blacktoon_webtoon 규칙 구조)
  * - /webtoon/100/ep{N}      : 회차 뷰어 (이미지 3장, #goNextBtn 다음화 링크)
  * - /img/{N}-{k}.png        : 1x1 PNG
- * 옵션: block429Ep (해당 회차의 이미지 요청에 429 응답), captchaEp (해당 회차를 캡차 화면으로)
+ * 옵션: prologue ('zero': 번호 칸이 빈 프롤로그가 1화 앞에 있음 | 'ordinal': 번호 칸이 순번이라 프롤로그=1, 1화=2), block429Ep (해당 회차의 이미지 요청에 429 응답), captchaEp (해당 회차를 캡차 화면으로)
  */
 const http = require('http');
 
@@ -16,17 +16,31 @@ async function createMockSite(options = {}) {
     const total = options.total || 3;
     const seriesTitle = options.seriesTitle || '테스트웹툰';
     const hits = [];
+    const first = options.prologue ? 0 : 1;
+    const episodes = Array.from({ length: total - first + 1 }, (_, i) => total - i); // 최신 회차가 앞
+    const epName = (n) => (n === 0 ? '프롤로그' : `${n}화`);
+    const listNo = (n) => (options.prologue === 'ordinal' ? n + 1 : (n === 0 ? '' : n));
 
     // 실제 사이트처럼 제목 곳곳에 사이트 이름이 섞여 있음 (저장 파일명에서 지워지는지 확인용)
     const listPage = () => `<!doctype html><html><head><meta charset="utf-8"><title>${seriesTitle} - 뉴토끼469</title>
 <meta name="subject" content="${seriesTitle}"></head><body>
 <h1 class="hero-v2-title">[뉴토끼] ${seriesTitle}</h1>
 <ul class="ep-list-v2">
-${Array.from({ length: total }, (_, i) => total - i).map(n => `  <li class="ep-row-v2"><a class="ep-row-v2-link" href="/webtoon/100/ep${n}"><span class="ep-row-v2-no">${n}</span><span class="ep-row-v2-title"><strong>${seriesTitle} ${n}화 - 뉴토끼469</strong></span></a></li>`).join('\n')}
+${episodes.map(n => `  <li class="ep-row-v2"><a class="ep-row-v2-link" href="/webtoon/100/ep${n}"><span class="ep-row-v2-no">${listNo(n)}</span><span class="ep-row-v2-title"><strong>${seriesTitle} ${epName(n)} - 뉴토끼469</strong></span></a></li>`).join('\n')}
 </ul></body></html>`;
 
     // 그누보드식 자체 캡차 화면 (자동입력 방지 문자). customCaptchaEp 회차를 처음 열 때 1회 표시 후 몇 초 뒤 정상 화면으로(사용자가 푼 상황)
     const customCaptcha = (n) => {
+        // 풀릴 때까지 계속 나오는 캡차 화면 (시험에서 options.stuckCaptchaEp = null로 바꾸면 풀린 것으로 봄)
+        if (options.stuckCaptchaEp === n) {
+            return `<!doctype html><html><head><meta charset="utf-8"><title>캡챠 인증</title></head><body>
+<form action="/bbs/captcha_check.php" method="post"><input type="text" name="captcha_key" id="captcha_key"><p>자동입력 방지 문자를 입력해 주세요.</p></form></body></html>`;
+        }
+        // 캡차인지 알아볼 단서가 없는 차단 화면 (본문·이미지·다음화 링크 없음)을 1회 표시
+        if (options.unknownBlockEp === n && !options._unknownBlockServed) {
+            options._unknownBlockServed = true;
+            return `<!doctype html><html><head><meta charset="utf-8"><title>접속 확인</title></head><body><p>접속을 확인하고 있습니다.</p></body></html>`;
+        }
         if (options.customCaptchaEp === n && !options._customCaptchaServed) {
             options._customCaptchaServed = true;
             return `<!doctype html><html><head><meta charset="utf-8"><title>캡챠 인증</title><meta http-equiv="refresh" content="${options.captchaRefreshSec || 8}"></head><body>
@@ -60,10 +74,10 @@ ${Array.from({ length: total }, (_, i) => total - i).map(n => `  <li class="ep-r
             return `<!doctype html><html><head><meta charset="utf-8"><title>Just a moment...</title><meta http-equiv="refresh" content="${options.captchaRefreshSec || 8}"></head><body><div id="challenge-running">checking</div></body></html>`;
         }
         const next = (n < total && !dropNextOnce(n)) ? `<a id="goNextBtn" href="/webtoon/100/ep${n + 1}">다음화 ▶</a>` : `<a id="goNextBtn" href="#" class="disabled">다음화</a>`;
-        return `<!doctype html><html><head><meta charset="utf-8"><title>${seriesTitle} ${n}화 | 뉴토끼469</title>
+        return `<!doctype html><html><head><meta charset="utf-8"><title>${seriesTitle} ${epName(n)} | 뉴토끼469</title>
 <meta property="og:title" content="${seriesTitle}"></head><body>
-<div class="crumb"><a href="/webtoon/100">${seriesTitle}</a> <strong>${n}화</strong></div>
-<h1>${seriesTitle} ${n}화 - 뉴토끼469</h1>
+<div class="crumb"><a href="/webtoon/100">${seriesTitle}</a> <strong>${epName(n)}</strong></div>
+<h1>${seriesTitle} ${epName(n)} - 뉴토끼469</h1>
 <div class="vw-imgs">${[1, 2, 3].map(k => `<img src="/img/${n}-${k}.png" width="300" height="400">`).join('')}</div>
 ${next}
 ${commentForm()}
@@ -75,7 +89,7 @@ ${commentForm()}
 <meta name="subject" content="${novelTitle}"></head><body>
 <h1 class="hero-v2-title">${novelTitle} - 북토끼300</h1>
 <ul class="novel-eps">
-${Array.from({ length: total }, (_, i) => total - i).map(n => `  <li class="ep-row-v2"><a href="/novel/200/${n}"><span class="ne-num">${n}</span><span class="ne-title">${options.genericTitles ? '웹툰 미리보기' : `[북토끼] ${novelTitle} ${n}화`}</span></a></li>`).join('\n')}
+${episodes.map(n => `  <li class="ep-row-v2"><a href="/novel/200/${n}"><span class="ne-num">${listNo(n)}</span><span class="ne-title">${options.genericTitles ? '웹툰 미리보기' : `[북토끼] ${novelTitle} ${epName(n)}`}</span></a></li>`).join('\n')}
 </ul></body></html>`;
     const novelViewerPage = (n) => {
         const cc = customCaptcha(n);
@@ -88,8 +102,8 @@ ${Array.from({ length: total }, (_, i) => total - i).map(n => `  <li class="ep-r
         const paras = [1, 2, 3, 4].map(k => `<p>${novelTitle} ${n}화의 ${k}번째 문단입니다. 본문이 충분히 길어야 추출 조건(50자 이상)을 만족합니다.</p>`).join('');
         return `<!doctype html><html><head><meta charset="utf-8"><title>${novelTitle} ${n}화</title>
 <meta property="og:title" content="${novelTitle}"></head><body>
-<div class="crumb"><a href="/novel/200">${novelTitle}</a> <strong>${n}화</strong></div>
-<h1 class="ne-h1">${options.genericTitles ? '뉴토끼 - 웹툰 미리보기' : `${novelTitle} ${n}화 (북토끼300)`}</h1>
+<div class="crumb"><a href="/novel/200">${novelTitle}</a> <strong>${epName(n)}</strong></div>
+<h1 class="ne-h1">${options.genericTitles ? '뉴토끼 - 웹툰 미리보기' : `${novelTitle} ${epName(n)} (북토끼300)`}</h1>
 <article class="novel-viewer"><div class="theme-novel-content"></div></article>
 <script>// 실제 사이트처럼 로드 직후 자바스크립트로 본문을 닫힌 Shadow DOM에 렌더링 (스크립트의 attachShadow 후킹은 그 전에 적용됨)
 window.addEventListener('load', function () { setTimeout(function () { var host = document.querySelector('.theme-novel-content'); var sr = host.attachShadow({ mode: 'closed' }); sr.innerHTML = ${JSON.stringify('<style>p{margin:0 0 1em}</style>')} + ${JSON.stringify(paras)}; }, 300); });</script>
