@@ -40,7 +40,7 @@ export class EpubBuilder {
         try {
             const zip = new JSZip();
             const title = escapeXml(metadata.title || "Unknown Title");
-            const author = escapeXml(metadata.author || "Unknown Author");
+            const author = escapeXml(metadata.author || '');
             const uid = "urn:uuid:" + ((typeof crypto !== "undefined" && crypto.randomUUID) ? crypto.randomUUID() : Date.now());
 
             // 1. mimetype (must be first, uncompressed)
@@ -97,8 +97,7 @@ ${chapter.content}
 <package xmlns="http://www.idpf.org/2007/opf" unique-identifier="BookId" version="2.0">
     <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
         <dc:title>${title}</dc:title>
-        <dc:creator opf:role="aut">${author}</dc:creator>
-        <dc:language>ko</dc:language>
+${author ? `        <dc:creator opf:role="aut">${author}</dc:creator>\n` : ''}        <dc:language>ko</dc:language>
         <dc:identifier id="BookId">${uid}</dc:identifier>
     </metadata>
     <manifest>

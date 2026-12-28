@@ -1,3 +1,4 @@
+import { cleanAuthor, rememberAuthor } from '../author.js';
 import { isPrologueTitle } from '../episode-num.js';
 import { BaseParser } from './BaseParser.js';
 import { extractDeepNovelText } from '../utils.js';
@@ -1482,11 +1483,24 @@ export class GenericParser extends BaseParser {
         return null;
     }
 
+    /** 규칙이 가리키는 칸 → "작가" 표시가 있는 작품 정보 칸 순으로 작가명 찾기 */
+    _findAuthor(config, seriesTitle) {
+        const direct = cleanAuthor(this._extractValue(this._doc, config), seriesTitle);
+        if (direct || !this._doc || !this._doc.querySelectorAll) return direct;
+        for (const el of this._doc.querySelectorAll('.view-content, .view-title, .nd-meta, .nd-info, [class*="hero"]')) {
+            const text = el.innerText || el.textContent || '';
+            const name = /작가|저자/.test(text) ? cleanAuthor(text, seriesTitle) : '';
+            if (name) return name;
+        }
+        return '';
+    }
+
     getSeriesMetadata() {
         const meta = this.rule.meta || {};
         const vendorSlug = (this.rule.name || "").toLowerCase().replace(/[^a-z0-9]/g, '');
+        const seriesTitle = this.getSeriesTitle() || '';
         return {
-            author: this._extractValue(this._doc, meta.author) || "",
+            author: rememberAuthor(seriesTitle, this._findAuthor(meta.author, seriesTitle)),
             status: this._extractValue(this._doc, meta.status) || "연재중",
             summary: this._extractValue(this._doc, meta.summary) || "",
             vendor: vendorSlug,

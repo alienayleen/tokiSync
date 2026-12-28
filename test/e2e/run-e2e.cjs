@@ -40,7 +40,7 @@ async function waitFor(fn, timeoutMs, label) {
 }
 
 (async () => {
-    const site = await createMockSite({ total: 3, ...(baseScenario === 'captcha' ? { captchaEp: 1 } : {}), ...(baseScenario === 'captcha-stuck' ? { captchaEp: 1, captchaStuck: true } : {}), ...(baseScenario === 'chain-captcha' ? { customCaptchaEp: 2 } : {}), ...(baseScenario === 'chain-captcha-giveup' ? { stuckCaptchaEp: 2 } : {}), ...(baseScenario === 'chain-unknown-block' ? { unknownBlockEp: 2 } : {}), ...(baseScenario === 'chain-stall' ? { missingNextOnceEp: 2 } : {}), ...(/-zero$/.test(baseScenario) ? { prologue: 'zero' } : {}), ...(baseScenario === 'chain-zero-ordinal' ? { prologue: 'ordinal' } : {}), ...(baseScenario === 'generic-chain' ? { genericTitles: true } : {}) });
+    const site = await createMockSite({ total: 3, ...(baseScenario === 'captcha' ? { captchaEp: 1 } : {}), ...(baseScenario === 'captcha-stuck' ? { captchaEp: 1, captchaStuck: true } : {}), ...(baseScenario === 'chain-captcha' ? { customCaptchaEp: 2 } : {}), ...(baseScenario === 'chain-captcha-giveup' ? { stuckCaptchaEp: 2 } : {}), ...(baseScenario === 'chain-unknown-block' ? { unknownBlockEp: 2 } : {}), ...(baseScenario === 'chain-stall' ? { missingNextOnceEp: 2 } : {}), ...(/-zero$/.test(baseScenario) ? { prologue: 'zero' } : {}), ...(baseScenario === 'chain-zero-ordinal' ? { prologue: 'ordinal' } : {}), ...(baseScenario === 'epub-info' ? { authorInfo: true } : {}), ...(baseScenario === 'image-type' ? { mislabeledImages: true } : {}), ...(baseScenario === 'generic-chain' ? { genericTitles: true } : {}) });
     const browser = await chromium.launch();
     const context = await browser.newContext({ acceptDownloads: true });
     // Tampermonkey처럼 http(s) 문서마다 1회 주입 (about:blank 대시보드 창에는 주입하지 않음)
@@ -50,7 +50,7 @@ async function waitFor(fn, timeoutMs, label) {
     //  - 없는 속성 delete 시 false 반환 → strict 모드 코드에서 TypeError (실제 TM과 동일, beta.2~3 회귀 재현용)
     //  - 메서드는 실제 window에 바인딩
     const TM_WINDOW_PROXY = `new Proxy(window, {
-        get(t, k) { const v = Reflect.get(t, k); return (typeof v === 'function' && typeof k === 'string' && !/^[A-Z]/.test(k)) ? v.bind(t) : v; },
+        get(t, k) { if (${baseScenario === 'close-stuck'} && k === 'close' && t.opener) return () => {}; const v = Reflect.get(t, k); return (typeof v === 'function' && typeof k === 'string' && !/^[A-Z]/.test(k)) ? v.bind(t) : v; },
         set(t, k, v) { t[k] = v; return true; },
         deleteProperty(t, k) { if (!(k in t)) return false; return delete t[k]; }
     })`;
@@ -324,6 +324,38 @@ async function waitFor(fn, timeoutMs, label) {
             const bEpisodes = site.hits.filter(h => h.startsWith(hostB) && /\/(ep)?\d+$/.test(h));
             result.domainBEpisodeHits = bEpisodes;
             if (!bEpisodes.some(h => /(ep)?[23]$/.test(h))) throw new Error('도메인 B에서 남은 회차를 받지 않음');
+            result.ok = true;
+        } else if (baseScenario === 'epub-info') {
+            // novel-epub-info: 합본 EPUB의 목차(소제목 포함)와 저자란
+            await page.evaluate(() => { GM_setValue('TOKI_NOVEL_MODE', 'singleVolume'); GM_setValue('TOKI_NOVEL_FORMAT', 'epub'); });
+            const dash = await openDashboard();
+            await dash.fill('#toki-range-input', '1-3');
+            await dash.click('#toki-btn-down-range');
+            const epub = await waitFor(() => page.evaluate(() => { const n = GM_getValue('__E2E_SAVED_FILES', []).find(f => /\.epub$/.test(f)); return n && GM_getValue(`__E2E_EPUB_${n}`, null); }), 200000, '합본 EPUB 저장');
+            result.toc = [...epub.ncx.matchAll(/<navLabel><text>(.*?)<\/text>/g)].map(m => m[1]);
+            result.author = (/<dc:creator[^>]*>(.*?)</.exec(epub.opf) || [])[1];
+            if (result.toc.join('|') !== '1화|2화 - 새로운 시작|3화') throw new Error(`목차 오류: ${result.toc}`);
+            if (result.author !== '홍길동') throw new Error(`저자란 오류: ${result.author}`);
+            result.ok = true;
+        } else if (baseScenario === 'image-type') {
+            const dash = await openDashboard();
+            await dash.fill('#toki-range-input', '1');
+            await dash.click('#toki-btn-down-range');
+            const files = await waitFor(() => page.evaluate(() => { const n = GM_getValue('__E2E_SAVED_FILES', [])[0]; return n && GM_getValue(`__E2E_ZIP_${n}`, null); }), 90000, 'CBZ 저장');
+            result.files = files;
+            const exts = files.filter(f => f.startsWith('image_')).map(f => f.split('.').pop()).join();
+            if (exts !== 'png,gif,webp') throw new Error(`이미지 확장자 오류: ${files}`);
+            result.ok = true;
+        } else if (baseScenario === 'close-stuck') {
+            // 수집 창의 window.close()가 듣지 않고, 원래 탭도 새로고침되어 창 참조를 잃은 상황 → 원래 탭이 대신 닫아야 함
+            const dash = await openDashboard();
+            await dash.fill('#toki-range-input', '1');
+            await dash.click('#toki-btn-down-range');
+            await waitFor(() => logs.some(l => /TokiSync:Worker/.test(l)) && site.hits.some(h => /ep1$/.test(h)), 60000, '수집 창 시작');
+            await waitFor(() => page.evaluate(() => GM_getValue('TOKI_DOWNLOAD_QUEUE', []).some(q => q.status === 'processing' && q.progressPercent >= 10)), 60000, '수집 시작');
+            await page.reload();
+            await waitFor(() => logs.some(l => l.includes('자체 파기')), 90000, '수집 창의 닫기 시도');
+            await waitFor(() => !context.pages().some(p => /\/ep1$/.test(p.url())), 10000, '남은 수집 창 회수');
             result.ok = true;
         } else if (baseScenario === 'dashboard') {
             // 대시보드 창은 하나만, 앞으로 끌어오지 않고, 알림창 대신 안쪽 알림, 원래 페이지를 떠나면 함께 닫힘

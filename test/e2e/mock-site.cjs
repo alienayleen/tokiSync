@@ -87,7 +87,7 @@ ${commentForm()}
     const novelTitle = options.novelTitle || '테스트소설';
     const novelListPage = () => `<!doctype html><html><head><meta charset="utf-8"><title>${novelTitle} | 북토끼300</title>
 <meta name="subject" content="${novelTitle}"></head><body>
-<h1 class="hero-v2-title">${novelTitle} - 북토끼300</h1>
+<h1 class="hero-v2-title">${novelTitle} - 북토끼300</h1>${options.authorInfo ? `\n<div class="view-content">${novelTitle} 작가 홍길동 장르 판타지 발행구분 완결 ${novelTitle} 작품 소개가 준비 중입니다. 북마크 첫회보기 소설목록 (0)</div>` : ''}
 <ul class="novel-eps">
 ${episodes.map(n => `  <li class="ep-row-v2"><a href="/novel/200/${n}"><span class="ne-num">${listNo(n)}</span><span class="ne-title">${options.genericTitles ? '웹툰 미리보기' : `[북토끼] ${novelTitle} ${epName(n)}`}</span></a></li>`).join('\n')}
 </ul></body></html>`;
@@ -103,7 +103,7 @@ ${episodes.map(n => `  <li class="ep-row-v2"><a href="/novel/200/${n}"><span cla
         return `<!doctype html><html><head><meta charset="utf-8"><title>${novelTitle} ${n}화</title>
 <meta property="og:title" content="${novelTitle}"></head><body>
 <div class="crumb"><a href="/novel/200">${novelTitle}</a> <strong>${epName(n)}</strong></div>
-<h1 class="ne-h1">${options.genericTitles ? '뉴토끼 - 웹툰 미리보기' : `${novelTitle} ${epName(n)} (북토끼300)`}</h1>
+<h1 class="ne-h1">${options.genericTitles ? '뉴토끼 - 웹툰 미리보기' : `${novelTitle} ${epName(n)}${options.authorInfo && n === 2 ? ' - 새로운 시작' : ''} (북토끼300)`}</h1>
 <article class="novel-viewer"><div class="theme-novel-content"></div></article>
 <script>// 실제 사이트처럼 로드 직후 자바스크립트로 본문을 닫힌 Shadow DOM에 렌더링 (스크립트의 attachShadow 후킹은 그 전에 적용됨)
 window.addEventListener('load', function () { setTimeout(function () { var host = document.querySelector('.theme-novel-content'); var sr = host.attachShadow({ mode: 'closed' }); sr.innerHTML = ${JSON.stringify('<style>p{margin:0 0 1em}</style>')} + ${JSON.stringify(paras)}; }, 300); });</script>
@@ -160,6 +160,11 @@ ${commentForm()}
             if (options.block429Ep === parseInt(m[1], 10)) {
                 res.writeHead(429, { 'retry-after': '1' });
                 return res.end('too many');
+            }
+            if (options.mislabeledImages && m[2] !== '1') {
+                // 주소는 .png, 서버 표기는 jpeg인데 내용은 gif/webp
+                res.writeHead(200, { 'content-type': 'image/jpeg', 'access-control-allow-origin': '*' });
+                return res.end(Buffer.from((m[2] === '2' ? 'GIF89a' : 'RIFF\x10\0\0\0WEBP').padEnd(200, '\0'), 'latin1'));
             }
             res.writeHead(200, { 'content-type': 'image/png', 'access-control-allow-origin': '*' });
             return res.end(PNG);
