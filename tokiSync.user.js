@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TokiSync (Link to Drive)
 // @namespace    http://tampermonkey.net/
-// @version      1.27.0
+// @version      1.27.1
 // @description  웹툰·웹소설을 회차별 또는 합본 파일(EPUB/CBZ/ZIP)로 저장합니다
 // @author       pray4skylark
 // @updateURL    https://alienayleen.github.io/tokiSync/tokiSync.user.js
@@ -1434,6 +1434,8 @@ __webpack_require__.d(__webpack_exports__, {
   GenericParser: function() { return /* binding */ GenericParser; }
 });
 
+// EXTERNAL MODULE: ./src/core/author.js
+var author = __webpack_require__(550);
 // EXTERNAL MODULE: ./src/core/episode-num.js
 var episode_num = __webpack_require__(953);
 ;// ./src/core/parsers/BaseParser.js
@@ -1604,6 +1606,7 @@ var utils = __webpack_require__(924);
 // EXTERNAL MODULE: ./src/core/title-clean.js
 var title_clean = __webpack_require__(781);
 ;// ./src/core/parsers/GenericParser.js
+
 
 
 
@@ -3088,11 +3091,24 @@ class GenericParser extends BaseParser {
         return null;
     }
 
+    /** 규칙이 가리키는 칸 → "작가" 표시가 있는 작품 정보 칸 순으로 작가명 찾기 */
+    _findAuthor(config, seriesTitle) {
+        const direct = (0,author/* cleanAuthor */.n)(this._extractValue(this._doc, config), seriesTitle);
+        if (direct || !this._doc || !this._doc.querySelectorAll) return direct;
+        for (const el of this._doc.querySelectorAll('.view-content, .view-title, .nd-meta, .nd-info, [class*="hero"]')) {
+            const text = el.innerText || el.textContent || '';
+            const name = /작가|저자/.test(text) ? (0,author/* cleanAuthor */.n)(text, seriesTitle) : '';
+            if (name) return name;
+        }
+        return '';
+    }
+
     getSeriesMetadata() {
         const meta = this.rule.meta || {};
         const vendorSlug = (this.rule.name || "").toLowerCase().replace(/[^a-z0-9]/g, '');
+        const seriesTitle = this.getSeriesTitle() || '';
         return {
-            author: this._extractValue(this._doc, meta.author) || "",
+            author: (0,author/* rememberAuthor */.b)(seriesTitle, this._findAuthor(meta.author, seriesTitle)),
             status: this._extractValue(this._doc, meta.status) || "연재중",
             summary: this._extractValue(this._doc, meta.summary) || "",
             vendor: vendorSlug,
@@ -3715,7 +3731,7 @@ class FormRuleEditor {
     }
 
     render() {
-        const scriptVer =  true ? "1.27.0" : 0;
+        const scriptVer =  true ? "1.27.1" : 0;
         this.overlay.innerHTML = `
             <div class="toki-modal toki-form-editor-modal">
                 <div class="toki-modal-header">
@@ -6427,14 +6443,14 @@ class LogBox {
  */
 class RuleManager {
     static get _version() {
-        return  true ? "1.27.0" : 0;
+        return  true ? "1.27.1" : 0;
     }
 
     static #builtInRules = [
         {
                 "id": "blacktoon_webtoon",
                 "name": "통합 웹툰 규칙 (신형 v2 & 뉴토끼/마나토끼 호환)",
-                "_version": "1.27.0",
+                "_version": "1.27.1",
                 "urlPattern": ".*/(webtoon|toon)/.*",
                 "idExtraction": {
                         "source": "url",
@@ -6526,7 +6542,7 @@ class RuleManager {
         {
                 "id": "blacktoon_manhwa",
                 "name": "통합 만화 규칙 (신형 v2 & 마나토끼/뉴토끼 호환)",
-                "_version": "1.27.0",
+                "_version": "1.27.1",
                 "urlPattern": ".*/(manhwa|manga|comic)/.*",
                 "idExtraction": {
                         "source": "url",
@@ -6618,7 +6634,7 @@ class RuleManager {
         {
                 "id": "blacktoon_novel",
                 "name": "통합 소설 규칙 (신형 v2 & 북토끼/뉴토끼 호환)",
-                "_version": "1.27.0",
+                "_version": "1.27.1",
                 "urlPattern": ".*/(novel|book)/.*",
                 "idExtraction": {
                         "source": "url",
@@ -6703,7 +6719,7 @@ class RuleManager {
         {
                 "id": "toki_common",
                 "name": "구형 토끼 계열 (그누보드 뉴토끼/마나토끼/북토끼) 통합 규칙",
-                "_version": "1.27.0",
+                "_version": "1.27.1",
                 "urlPattern": "^(?!.*(newtoki[0-9]*\\.org|sbxh[0-9]*\\.|ntk[0-9]*\\.)).*(newtoki|manatoki|comic|booktoki).*",
                 "category": "Webtoon",
                 "meta": {
@@ -6815,11 +6831,11 @@ class RuleManager {
                 modified = true;
             }
 
-            // 2. 기존 내장 규칙(blacktoon_*, toki_common)을 최신 v1.27.0 통합 스펙으로 자동 업그레이드
+            // 2. 기존 내장 규칙(blacktoon_*, toki_common)을 최신 v1.27.1 통합 스펙으로 자동 업그레이드
             parserRules = parserRules.map(r => {
-                if (builtInMap.has(r.id) && r._version !== '1.27.0') {
+                if (builtInMap.has(r.id) && r._version !== '1.27.1') {
                     modified = true;
-                    return { ...builtInMap.get(r.id), _version: '1.27.0' };
+                    return { ...builtInMap.get(r.id), _version: '1.27.1' };
                 }
                 return r;
             });
@@ -6833,7 +6849,7 @@ class RuleManager {
             }
 
             if (modified) {
-                console.log("[RuleManager] 🔄 v1.27.0 통합 파서 규칙(newtoki1.org & sbxh9.com 겸용) 자동 업그레이드 완료.");
+                console.log("[RuleManager] 🔄 v1.27.1 통합 파서 규칙(newtoki1.org & sbxh9.com 겸용) 자동 업그레이드 완료.");
                 this.saveParserRules(parserRules);
             }
         }
@@ -6923,6 +6939,55 @@ class RuleManager {
         return null;
     }
 }
+
+
+/***/ }),
+
+/***/ 550:
+/***/ (function(__unused_webpack___webpack_module__, __webpack_exports__, __webpack_require__) {
+
+/* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   b: function() { return /* binding */ rememberAuthor; },
+/* harmony export */   n: function() { return /* binding */ cleanAuthor; }
+/* harmony export */ });
+/* harmony import */ var _title_clean_js__WEBPACK_IMPORTED_MODULE_0__ = __webpack_require__(781);
+/**
+ * 작가명 정리: 사이트의 작품 정보 칸에는 "작품명 작가 명초 장르 로맨스 …"처럼 여러 정보가 섞여 있어 작가명만 골라냅니다.
+ */
+
+
+
+const NEXT_LABEL = '장르|발행구분|발행|연재|완결|분류|태그|출판사?|플랫폼|상태|조회|추천|북마크|작품|줄거리|소개|첫회보기|소설목록|업데이트|최신화';
+const RE_LABELED = new RegExp(`(?:작가|저자|글쓴이|지은이)(?!의|님)\\s*[:：]?\\s*(.+?)\\s*(?:\\s(?:${NEXT_LABEL})|장르|발행구분|[\\n|]|$)`);
+const RE_NOT_NAME = new RegExp(`(?:^|\\s)(?:${NEXT_LABEL})(?=\\s|$)|unknown|미상`, 'i');
+const MAX_LEN = 40;
+
+/** @returns {string} 작가명. 알아낼 수 없으면 빈 문자열 */
+const cleanAuthor = (raw, seriesTitle = '') => {
+    const text = (0,_title_clean_js__WEBPACK_IMPORTED_MODULE_0__/* .stripSiteBrand */ .dl)(String(raw || '')).trim();
+    const m = RE_LABELED.exec(text);
+    // 작품명에 "작가"가 들어 있으면 뒤쪽 "작가"가 실제 표시
+    const name = (m ? m[1].split(/(?:^|\s)작가\s*[:：]?\s+/).pop() : text).replace(/\s+/g, ' ').trim();
+    const same = seriesTitle && name.replace(/\s/g, '') === String(seriesTitle).replace(/\s/g, '');
+    return (!name || name.length > MAX_LEN || same || RE_NOT_NAME.test(name)) ? '' : name;
+};
+
+const KEY = 'TOKI_AUTHORS';
+const MAX_SAVED = 300;
+
+/** 작품 페이지에서 읽은 작가명을 기억해, 회차 페이지에서 시작해 작가 정보가 없을 때 사용 */
+const rememberAuthor = (seriesTitle, author) => {
+    const key = (0,_title_clean_js__WEBPACK_IMPORTED_MODULE_0__/* .stripSiteBrand */ .dl)(String(seriesTitle || '')).replace(/\s+/g, '');
+    if (!key || typeof GM_getValue === 'undefined') return author;
+    const saved = GM_getValue(KEY, {}) || {};
+    if (!author) return saved[key] || '';
+    if (saved[key] !== author) {
+        delete saved[key];
+        const entries = [...Object.entries(saved), [key, author]].slice(-MAX_SAVED);
+        GM_setValue(KEY, Object.fromEntries(entries));
+    }
+    return author;
+};
 
 
 /***/ }),
@@ -7239,6 +7304,8 @@ const getPacingSummary = () => {
 
 /* harmony export */ __webpack_require__.d(__webpack_exports__, {
 /* harmony export */   $b: function() { return /* binding */ stripSiteBrandFromBodyHead; },
+/* harmony export */   Z8: function() { return /* binding */ tocTitle; },
+/* harmony export */   _Q: function() { return /* binding */ pickTocTitle; },
 /* harmony export */   dl: function() { return /* binding */ stripSiteBrand; },
 /* harmony export */   gA: function() { return /* binding */ stripSiteBrandFromMeta; },
 /* harmony export */   j2: function() { return /* binding */ isGenericEpisodeTitle; },
@@ -7352,6 +7419,33 @@ function cleanEpisodeTitle(title, num, seriesTitle = '') {
     if (!isGenericEpisodeTitle(s, seriesTitle)) return s;
     const n = parseInt(String(num ?? '').replace(/_.*/, ''), 10);
     return Number.isFinite(n) && n >= 0 ? `${n}화` : (s || String(title || '').trim());
+}
+
+/**
+ * 목차에 넣을 제목: 앞에 반복되는 작품명을 빼고 회차 표기를 "7화"로 통일 (부제목은 남김)
+ * 예) "커튼콜 007화 - 새로운 시작" → "7화 - 새로운 시작". 파일명에는 작품명이 필요하므로 쓰지 않습니다.
+ */
+function tocTitle(title, num, seriesTitle = '') {
+    let s = cleanEpisodeTitle(title, num, seriesTitle);
+    const series = stripSiteBrand(String(seriesTitle || '')).replace(/\s+/g, '');
+    if (series) {
+        // 띄어쓰기 차이는 무시하고, 작품명이 더 긴 단어의 일부("회귀" / "회귀자")면 건드리지 않음
+        const pattern = [...series].map(c => c.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&')).join('\\s*');
+        s = s.replace(new RegExp(`^[\\[(【<]?\\s*${pattern}(?![A-Za-z가-힣])[\\s\\])】>\\-|:·~]*`, 'i'), '') || s;
+    }
+    return s.replace(/^제?\s*0*(\d+)\s*(?:$|[화회](?![가-힣\w]))/, '$1화');
+}
+
+/**
+ * 목록 제목과 회차 페이지 제목 중 소제목이 있는 쪽으로 목차 제목을 정함 (둘 다 있으면 목록 제목)
+ * 페이지 제목은 엉뚱한 머리글일 수 있어 같은 회차 번호("7화")가 적혀 있을 때만 믿음
+ */
+function pickTocTitle(listTitle, pageTitle, num, seriesTitle = '') {
+    const fromList = tocTitle(listTitle, num, seriesTitle);
+    if (!pageTitle || !/^\d+화$/.test(fromList)) return fromList;
+    const fromPage = tocTitle(pageTitle, num, seriesTitle);
+    const n = parseInt(fromList, 10);
+    return new RegExp(`(^|[^\\d.])0*${n}\\s*[화회](?![가-힣\\w])`).test(fromPage) ? fromPage : fromList;
 }
 
 
@@ -9227,6 +9321,45 @@ var core_config = __webpack_require__(899);
 var EventBus = __webpack_require__(31);
 // EXTERNAL MODULE: ./src/core/anti_sleep.js
 var anti_sleep = __webpack_require__(209);
+// EXTERNAL MODULE: ./src/core/author.js
+var core_author = __webpack_require__(550);
+;// ./src/core/image-type.js
+/**
+ * 이미지 파일의 실제 형식 판별.
+ * 주소는 ".jpg"인데 내용은 webp인 경우가 있어, 파일 앞부분(시그니처) → 서버가 알려준 형식 → 주소 순으로 봅니다.
+ */
+
+const MIME = {
+    '.jpg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.webp': 'image/webp',
+    '.bmp': 'image/bmp', '.avif': 'image/avif', '.svg': 'image/svg+xml'
+};
+
+const fromBytes = (buffer) => {
+    if (!buffer || buffer.byteLength < 12) return null;
+    const text = String.fromCharCode(...new Uint8Array(buffer, 0, 12));
+    if (text.startsWith('\xFF\xD8\xFF')) return '.jpg';
+    if (text.startsWith('\x89PNG')) return '.png';
+    if (text.startsWith('GIF8')) return '.gif';
+    if (text.startsWith('RIFF') && text.endsWith('WEBP')) return '.webp';
+    if (/^....ftypavi[fs]$/s.test(text)) return '.avif';
+    if (text.startsWith('BM')) return '.bmp';
+    return null;
+};
+
+const fromName = (name) => {
+    const ext = `.${String(name || '').toLowerCase().replace('jpeg', 'jpg').replace('svg+xml', 'svg')}`;
+    return MIME[ext] ? ext : null;
+};
+
+/** @returns {string} ".jpg" 같은 확장자. 알 수 없으면 ".jpg" */
+const detectImageExt = (buffer, contentType = '', url = '') =>
+    fromBytes(buffer)
+    || fromName((/image\/([\w+.-]+)/i.exec(contentType || '') || [])[1])
+    || fromName((/\.(\w+)(?:[?#]|$)/.exec(url || '') || [])[1])
+    || '.jpg';
+
+const imageMime = (ext) => MIME[ext] || 'image/jpeg';
+
 ;// ./src/core/ipc-broker.js
 /**
  * tokiSync - Unified IPC Broker
@@ -9557,7 +9690,7 @@ class EpubBuilder {
         try {
             const zip = new JSZip();
             const title = escapeXml(metadata.title || "Unknown Title");
-            const author = escapeXml(metadata.author || "Unknown Author");
+            const author = escapeXml(metadata.author || '');
             const uid = "urn:uuid:" + ((typeof crypto !== "undefined" && crypto.randomUUID) ? crypto.randomUUID() : Date.now());
 
             // 1. mimetype (must be first, uncompressed)
@@ -9614,8 +9747,7 @@ ${chapter.content}
 <package xmlns="http://www.idpf.org/2007/opf" unique-identifier="BookId" version="2.0">
     <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
         <dc:title>${title}</dc:title>
-        <dc:creator opf:role="aut">${author}</dc:creator>
-        <dc:language>ko</dc:language>
+${author ? `        <dc:creator opf:role="aut">${author}</dc:creator>\n` : ''}        <dc:language>ko</dc:language>
         <dc:identifier id="BookId">${uid}</dc:identifier>
     </metadata>
     <manifest>
@@ -9996,6 +10128,7 @@ function _resetMergeStoreForTest() {
 
 
 
+
 const SESSIONS_KEY = 'TOKI_MERGE_SESSIONS';
 
 // chain.js가 이 모듈을 import하므로 순환 참조를 피하려고 연속 받기 상태는 저장소에서 직접 읽음
@@ -10311,9 +10444,10 @@ const finalizeMergeSession = async (sessionId, options = {}) => {
             const isTxt = session.novelFormat === 'txt';
             const builder = isTxt ? new TxtBuilder() : new EpubBuilder();
             // 소목차: 사이트 이름 제거, "웹툰 미리보기"·작품명뿐인 제목은 "○화"로
-            records.forEach(({ item, rec }) => builder.addChapter((0,title_clean/* cleanEpisodeTitle */.nA)(rec.title || item.title, item.num, session.seriesTitle), (rec.text || '').trim()));
+            records.forEach(({ item, rec }) => builder.addChapter((0,title_clean/* tocTitle */.Z8)(rec.title || item.title, item.num, session.seriesTitle), (rec.text || '').trim()));
             logger.logger.info(`📚 [합본] ${session.displayTitle} 단행본 조립 중... (${records.length}화)`, 'Merge');
-            const built = await builder.build({ series: cleanTitle(session), title: (0,title_clean/* stripSiteBrand */.dl)(session.displayTitle || '') || cleanTitle(session), writer: (0,title_clean/* stripSiteBrand */.dl)((session.template && session.template.seriesMetadata && session.template.seriesMetadata.author) || ''), author: (0,title_clean/* stripSiteBrand */.dl)((session.template && session.template.seriesMetadata && session.template.seriesMetadata.author) || '') || undefined });
+            const author = (0,core_author/* cleanAuthor */.n)(session.template?.seriesMetadata?.author, session.seriesTitle);
+            const built = await builder.build({ series: cleanTitle(session), title: (0,title_clean/* stripSiteBrand */.dl)(session.displayTitle || '') || cleanTitle(session), writer: author, author });
             const blob = built && typeof built.generateAsync === 'function' ? await built.generateAsync({ type: 'blob' }) : built;
             const fileName = `${baseName}${range ? ` (${range})` : ''}${partialMark}`;
             await (0,utils/* saveFile */.OJ)(blob, fileName, saveType, isTxt ? 'txt' : 'epub', meta);
@@ -10771,6 +10905,8 @@ const continueChain = (item, payload = {}, options = {}) => {
 
 
 
+
+
 // 🧠 인메모리 수집 콘텐츠 데이터 캐시 (GM Storage 512KB 용량 초과 및 ArrayBuffer 직렬화 실패 원천 차단)
 const extractedDataCache = new Map();
 
@@ -10959,6 +11095,7 @@ function initBatchWorkerController() {
         // [v1.27.0] 순차 연속 받기: 실제 페이지에서 읽은 회차 제목으로 보정하고, 다음화를 먼저 등록한 뒤
         //           가능하면 같은 수집 창에서 "다음화"로 넘어가 이어 받습니다(창을 닫았다 여는 대신).
         let reuseNext = null;
+        const listTitle = item.episodeTitle;
         if (item.chainId) {
             const pageTitle = (0,title_clean/* stripSiteBrand */.dl)((payload.pageEpisodeTitle || '').trim());
             if (pageTitle && pageTitle !== 'UnknownEpisode' && !(0,title_clean/* isGenericEpisodeTitle */.j2)(pageTitle, item.title)) {
@@ -11028,6 +11165,7 @@ function initBatchWorkerController() {
             const { category, destination, novelFormat, episodeNum, rootFolder, title } = item;
             // [v1.27.0] 목차·파일명에 쓸 회차 제목: 사이트 이름 제거 + "웹툰 미리보기"처럼 실제 제목이 아니면 "○화"
             const episodeTitle = (0,title_clean/* cleanEpisodeTitle */.nA)(item.episodeTitle, episodeNum, title);
+            const chapterTitle = (0,title_clean/* pickTocTitle */._Q)(listTitle, payload.pageEpisodeTitle, episodeNum, title);
             const isNovel = (category === 'Novel' || category === 'novel');
 
             let blob;
@@ -11050,7 +11188,7 @@ function initBatchWorkerController() {
                 await storeMergeEpisode(item, {
                     kind: 'text',
                     text: finalContent.trim(),
-                    title: episodeTitle,
+                    title: chapterTitle,
                     num: episodeNum
                 });
                 EventBus/* EventBus */.l.emit(EventBus/* EVT */.c.LOG, {
@@ -11064,7 +11202,7 @@ function initBatchWorkerController() {
                         throw new Error("수집된 소설 본문 데이터가 없습니다.");
                     }
                     const builder = novelFormat === 'txt' ? new TxtBuilder() : new EpubBuilder();
-                    builder.addChapter(episodeTitle, finalContent.trim());
+                    builder.addChapter(chapterTitle, finalContent.trim());
 
                     EventBus/* EventBus */.l.emit(EventBus/* EVT */.c.LOG, {
                         msg: `🔨 [${episodeTitle}] ${novelFormat.toUpperCase()} 압축 조립 중... (${(finalContent.length / 1024).toFixed(0)}KB)`,
@@ -11076,8 +11214,8 @@ function initBatchWorkerController() {
                         series: title || rootFolder,
                         title: episodeTitle,
                         number: episodeNum,
-                        writer: (0,title_clean/* stripSiteBrand */.dl)(item.seriesMetadata?.author || ''), // [v1.27.0] 저자란에 사이트/규칙 이름 대신 작가명(없으면 빈칸)
-                        author: (0,title_clean/* stripSiteBrand */.dl)(item.seriesMetadata?.author || '') || undefined
+                        writer: (0,core_author/* cleanAuthor */.n)(item.seriesMetadata?.author, title), // [v1.27.0] 저자란에 사이트/규칙 이름 대신 작가명(없으면 빈칸)
+                        author: (0,core_author/* cleanAuthor */.n)(item.seriesMetadata?.author, title)
                     });
                     blob = await innerZip.generateAsync({ type: "blob" });
                 } else {
@@ -11086,7 +11224,7 @@ function initBatchWorkerController() {
                     }
                     const builder = new CbzBuilder();
                     const resolvedImages = finalImages.map(img => {
-                        const mimeType = img.ext?.includes('png') ? 'image/png' : (img.ext?.includes('webp') ? 'image/webp' : 'image/jpeg');
+                        const mimeType = imageMime(img.ext);
                         return {
                             url: img.url,
                             blob: img.data ? new Blob([img.data], { type: mimeType }) : new Blob([]),
@@ -11106,8 +11244,8 @@ function initBatchWorkerController() {
                         series: title || rootFolder,
                         title: episodeTitle,
                         number: episodeNum,
-                        writer: (0,title_clean/* stripSiteBrand */.dl)(item.seriesMetadata?.author || ''), // [v1.27.0] 저자란에 사이트/규칙 이름 대신 작가명(없으면 빈칸)
-                        author: (0,title_clean/* stripSiteBrand */.dl)(item.seriesMetadata?.author || '') || undefined
+                        writer: (0,core_author/* cleanAuthor */.n)(item.seriesMetadata?.author, title), // [v1.27.0] 저자란에 사이트/규칙 이름 대신 작가명(없으면 빈칸)
+                        author: (0,core_author/* cleanAuthor */.n)(item.seriesMetadata?.author, title)
                     });
                     blob = await innerZip.generateAsync({ type: "blob" });
                 }
@@ -12227,6 +12365,32 @@ var ui = __webpack_require__(467);
 var extractor = __webpack_require__(929);
 // EXTERNAL MODULE: ./src/core/parsers/SubscriptionManager.js
 var SubscriptionManager = __webpack_require__(330);
+;// ./src/core/popup-close.js
+/**
+ * 스스로 닫히지 못한 수집 창을 원래 탭이 대신 닫음.
+ *
+ * 수집 창의 window.close()는 캡차 등으로 여러 페이지를 거친 뒤 브라우저가 무시할 수 있습니다.
+ * 원래 탭이 새로고침되어 창 참조를 잃은 경우에도, 요청을 보낸 창(event.source)을 바로 닫으므로 회수됩니다.
+ */
+
+
+
+/** 수집 창에서 호출: 스스로 닫고, 그래도 남아 있으면 원래 탭에 닫아 달라고 요청 */
+const closeWorkerWindow = () => {
+    window.close();
+    // 정상적으로 닫히면 아래 타이머는 실행되지 않음
+    [700, 4000].forEach(ms => setTimeout(() => sendToParent('WORKER_CLOSE_REQUEST'), ms));
+};
+
+/** 원래 탭에서 호출: 닫기 요청을 받아 처리. 요청한 창 자신만 닫으므로 출처가 달라도(미러 도메인) 허용 */
+const installWorkerCloser = () => registerIpcListener(({ type, sourceEvent }) => {
+    if (type !== 'WORKER_CLOSE_REQUEST') return;
+    const popup = sourceEvent && sourceEvent.source;
+    if (!popup || popup === window || popup.closed) return;
+    console.log('[WorkerController] 스스로 닫히지 못한 수집 창을 닫습니다.');
+    popup.close();
+}, { listenerId: 'worker_closer', trustSource: () => true });
+
 ;// ./src/core/main.js
 
 
@@ -12247,11 +12411,13 @@ var SubscriptionManager = __webpack_require__(330);
 
 
 
+
 async function main() {
-    console.log("🚀 TokiDownloader Loaded (v1.27.0)");
+    console.log("🚀 TokiDownloader Loaded (v1.27.1)");
 
     // -- 0. Bootstrap UI Instances --
     const _logbox = ui/* LogBox */.ej.getInstance();
+    installWorkerCloser();
 
     // ── Console Log Interceptor ──
     const _origConsole = {
@@ -12842,6 +13008,8 @@ async function fetchNovelTextViaApi(episodeUrl, config = {}, _isRetry = false) {
 
 
 
+
+
 // 🛡️ 자립형 워커 엔진 중복 실행 방지 가드용 변수
 let isWorkerExtractorInitialized = false;
 let workerIpcCleanup = null;
@@ -13017,7 +13185,7 @@ function initWorkerExtractor() {
             console.warn('[TokiSync:Worker] ⏹️ 긴급 정지 명령 수신 (EMERGENCY_STOP)');
             cleanupIpc();
             (0,anti_sleep/* stopSilentAudio */.Cv)();
-            window.close();
+            closeWorkerWindow();
             return;
         }
 
@@ -13104,7 +13272,7 @@ function initWorkerExtractor() {
                 cleanupIpc();
                 (0,anti_sleep/* stopSilentAudio */.Cv)();
                 console.log(`[TokiSync:Worker] 🏁 자체 파기(window.close)를 집행합니다.`);
-                window.close();
+                closeWorkerWindow();
             };
 
             try {
@@ -13147,7 +13315,7 @@ function initWorkerExtractor() {
                             console.warn('[TokiSync:Worker] ⏹️ 소설 가상 스크롤 중 대기열 중단 감지 -> 즉시 정지');
                             cleanupIpc();
                             (0,anti_sleep/* stopSilentAudio */.Cv)();
-                            window.close();
+                            closeWorkerWindow();
                             return;
                         }
 
@@ -13285,7 +13453,7 @@ function initWorkerExtractor() {
                                 console.warn('[TokiSync:Worker] ⏹️ 이미지 다운로드 중 대기열 중단 감지 -> 즉시 정지');
                                 cleanupIpc();
                                 (0,anti_sleep/* stopSilentAudio */.Cv)();
-                                window.close();
+                                closeWorkerWindow();
                                 return [];
                             }
 
@@ -13376,7 +13544,7 @@ function initWorkerExtractor() {
                         return {
                             url: img.url,
                             data: img.data, // ArrayBuffer 유지 (Transferable)
-                            ext: img.type?.includes('png') ? '.png' : (img.type?.includes('webp') ? '.webp' : '.jpg'),
+                            ext: detectImageExt(img.data, img.type, img.url),
                             isMissing: !img.data
                         };
                     });
