@@ -9,7 +9,7 @@ const METADATA_MAIN = `// ==UserScript==
 // @namespace    http://tampermonkey.net/
 // @version      ${pkg.components.script}
 // @description  웹툰·웹소설을 회차별 또는 합본 파일(EPUB/CBZ/ZIP)로 저장합니다
-// @author       pray4skylark
+// @author       alienayleen (원작: pray4skylark)
 // @updateURL    https://alienayleen.github.io/tokiSync/tokiSync.user.js
 // @downloadURL  https://alienayleen.github.io/tokiSync/tokiSync.user.js
 // @match        *://*/*webtoon/*
