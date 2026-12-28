@@ -3,6 +3,8 @@
  * 수집 창(팝업) 연결과 결과 저장을 담당합니다. 대기열 상태는 이 모듈(부모 탭)만 바꿉니다.
  */
 
+import { cleanAuthor } from './author.js';
+import { imageMime } from './image-type.js';
 import { registerIpcListener, sendToWorker, registerWorkerOrigin, removeWorkerOrigin } from './ipc-broker.js';
 import { updateQueueItem, touchQueueItem, withSharedData, WORKER_STAGE, activeWorkers, getQueue, runSchedulerOnce, getQueuePaused, setQueuePaused, _activeProcessing, TAB_ID, removeSeriesFromQueue } from './queue.js';
 import { EventBus, EVT } from './EventBus.js';
@@ -13,7 +15,7 @@ import { TxtBuilder } from './txt.js';
 import { saveFile } from './utils.js';
 import { getMergeSession, storeMergeEpisode, scheduleMergeCheck, installMergeWatcher, updateMergeItemMeta } from './merge-session.js';
 import { continueChain } from './chain.js';
-import { stripSiteBrand, stripSiteBrandFromFilename, cleanEpisodeTitle, isGenericEpisodeTitle } from './title-clean.js';
+import { stripSiteBrand, stripSiteBrandFromFilename, cleanEpisodeTitle, isGenericEpisodeTitle, pickTocTitle } from './title-clean.js';
 import { reportPacingSuccess, reportBlockSignal } from './pacing.js';
 
 // 🧠 인메모리 수집 콘텐츠 데이터 캐시 (GM Storage 512KB 용량 초과 및 ArrayBuffer 직렬화 실패 원천 차단)
@@ -204,6 +206,7 @@ export function initBatchWorkerController() {
         // [v1.27.0] 순차 연속 받기: 실제 페이지에서 읽은 회차 제목으로 보정하고, 다음화를 먼저 등록한 뒤
         //           가능하면 같은 수집 창에서 "다음화"로 넘어가 이어 받습니다(창을 닫았다 여는 대신).
         let reuseNext = null;
+        const listTitle = item.episodeTitle;
         if (item.chainId) {
             const pageTitle = stripSiteBrand((payload.pageEpisodeTitle || '').trim());
             if (pageTitle && pageTitle !== 'UnknownEpisode' && !isGenericEpisodeTitle(pageTitle, item.title)) {
@@ -273,6 +276,7 @@ export function initBatchWorkerController() {
             const { category, destination, novelFormat, episodeNum, rootFolder, title } = item;
             // [v1.27.0] 목차·파일명에 쓸 회차 제목: 사이트 이름 제거 + "웹툰 미리보기"처럼 실제 제목이 아니면 "○화"
             const episodeTitle = cleanEpisodeTitle(item.episodeTitle, episodeNum, title);
+            const chapterTitle = pickTocTitle(listTitle, payload.pageEpisodeTitle, episodeNum, title);
             const isNovel = (category === 'Novel' || category === 'novel');
 
             let blob;
@@ -295,7 +299,7 @@ export function initBatchWorkerController() {
                 await storeMergeEpisode(item, {
                     kind: 'text',
                     text: finalContent.trim(),
-                    title: episodeTitle,
+                    title: chapterTitle,
                     num: episodeNum
                 });
                 EventBus.emit(EVT.LOG, {
@@ -309,7 +313,7 @@ export function initBatchWorkerController() {
                         throw new Error("수집된 소설 본문 데이터가 없습니다.");
                     }
                     const builder = novelFormat === 'txt' ? new TxtBuilder() : new EpubBuilder();
-                    builder.addChapter(episodeTitle, finalContent.trim());
+                    builder.addChapter(chapterTitle, finalContent.trim());
 
                     EventBus.emit(EVT.LOG, {
                         msg: `🔨 [${episodeTitle}] ${novelFormat.toUpperCase()} 압축 조립 중... (${(finalContent.length / 1024).toFixed(0)}KB)`,
@@ -321,8 +325,8 @@ export function initBatchWorkerController() {
                         series: title || rootFolder,
                         title: episodeTitle,
                         number: episodeNum,
-                        writer: stripSiteBrand(item.seriesMetadata?.author || ''), // [v1.27.0] 저자란에 사이트/규칙 이름 대신 작가명(없으면 빈칸)
-                        author: stripSiteBrand(item.seriesMetadata?.author || '') || undefined
+                        writer: cleanAuthor(item.seriesMetadata?.author, title), // [v1.27.0] 저자란에 사이트/규칙 이름 대신 작가명(없으면 빈칸)
+                        author: cleanAuthor(item.seriesMetadata?.author, title)
                     });
                     blob = await innerZip.generateAsync({ type: "blob" });
                 } else {
@@ -331,7 +335,7 @@ export function initBatchWorkerController() {
                     }
                     const builder = new CbzBuilder();
                     const resolvedImages = finalImages.map(img => {
-                        const mimeType = img.ext?.includes('png') ? 'image/png' : (img.ext?.includes('webp') ? 'image/webp' : 'image/jpeg');
+                        const mimeType = imageMime(img.ext);
                         return {
                             url: img.url,
                             blob: img.data ? new Blob([img.data], { type: mimeType }) : new Blob([]),
@@ -351,8 +355,8 @@ export function initBatchWorkerController() {
                         series: title || rootFolder,
                         title: episodeTitle,
                         number: episodeNum,
-                        writer: stripSiteBrand(item.seriesMetadata?.author || ''), // [v1.27.0] 저자란에 사이트/규칙 이름 대신 작가명(없으면 빈칸)
-                        author: stripSiteBrand(item.seriesMetadata?.author || '') || undefined
+                        writer: cleanAuthor(item.seriesMetadata?.author, title), // [v1.27.0] 저자란에 사이트/규칙 이름 대신 작가명(없으면 빈칸)
+                        author: cleanAuthor(item.seriesMetadata?.author, title)
                     });
                     blob = await innerZip.generateAsync({ type: "blob" });
                 }

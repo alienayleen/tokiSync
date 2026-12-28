@@ -106,3 +106,30 @@ export function cleanEpisodeTitle(title, num, seriesTitle = '') {
     const n = parseInt(String(num ?? '').replace(/_.*/, ''), 10);
     return Number.isFinite(n) && n >= 0 ? `${n}화` : (s || String(title || '').trim());
 }
+
+/**
+ * 목차에 넣을 제목: 앞에 반복되는 작품명을 빼고 회차 표기를 "7화"로 통일 (부제목은 남김)
+ * 예) "커튼콜 007화 - 새로운 시작" → "7화 - 새로운 시작". 파일명에는 작품명이 필요하므로 쓰지 않습니다.
+ */
+export function tocTitle(title, num, seriesTitle = '') {
+    let s = cleanEpisodeTitle(title, num, seriesTitle);
+    const series = stripSiteBrand(String(seriesTitle || '')).replace(/\s+/g, '');
+    if (series) {
+        // 띄어쓰기 차이는 무시하고, 작품명이 더 긴 단어의 일부("회귀" / "회귀자")면 건드리지 않음
+        const pattern = [...series].map(c => c.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&')).join('\\s*');
+        s = s.replace(new RegExp(`^[\\[(【<]?\\s*${pattern}(?![A-Za-z가-힣])[\\s\\])】>\\-|:·~]*`, 'i'), '') || s;
+    }
+    return s.replace(/^제?\s*0*(\d+)\s*(?:$|[화회](?![가-힣\w]))/, '$1화');
+}
+
+/**
+ * 목록 제목과 회차 페이지 제목 중 소제목이 있는 쪽으로 목차 제목을 정함 (둘 다 있으면 목록 제목)
+ * 페이지 제목은 엉뚱한 머리글일 수 있어 같은 회차 번호("7화")가 적혀 있을 때만 믿음
+ */
+export function pickTocTitle(listTitle, pageTitle, num, seriesTitle = '') {
+    const fromList = tocTitle(listTitle, num, seriesTitle);
+    if (!pageTitle || !/^\d+화$/.test(fromList)) return fromList;
+    const fromPage = tocTitle(pageTitle, num, seriesTitle);
+    const n = parseInt(fromList, 10);
+    return new RegExp(`(^|[^\\d.])0*${n}\\s*[화회](?![가-힣\\w])`).test(fromPage) ? fromPage : fromList;
+}

@@ -15,10 +15,11 @@ import { EventBus, EVT } from './EventBus.js';
 import { logger } from './logger.js';
 import { getQueue, addEpisodesToQueue, removeQueueItem, TAB_ID, isTabAlive, reclaimOrphanItems, rewriteUrlOrigin, isSameSiteFamily } from './queue.js';
 import { saveEpisodeData, loadEpisodeData, deleteEpisodeData, makeMergeKey } from './merge-store.js';
+import { cleanAuthor } from './author.js';
 import { EpubBuilder } from './epub.js';
 import { TxtBuilder } from './txt.js';
 import { saveFile } from './utils.js';
-import { stripSiteBrand, stripSiteBrandFromFilename, cleanEpisodeTitle } from './title-clean.js';
+import { stripSiteBrand, stripSiteBrandFromFilename, tocTitle } from './title-clean.js';
 
 const SESSIONS_KEY = 'TOKI_MERGE_SESSIONS';
 
@@ -335,9 +336,10 @@ export const finalizeMergeSession = async (sessionId, options = {}) => {
             const isTxt = session.novelFormat === 'txt';
             const builder = isTxt ? new TxtBuilder() : new EpubBuilder();
             // 소목차: 사이트 이름 제거, "웹툰 미리보기"·작품명뿐인 제목은 "○화"로
-            records.forEach(({ item, rec }) => builder.addChapter(cleanEpisodeTitle(rec.title || item.title, item.num, session.seriesTitle), (rec.text || '').trim()));
+            records.forEach(({ item, rec }) => builder.addChapter(tocTitle(rec.title || item.title, item.num, session.seriesTitle), (rec.text || '').trim()));
             logger.info(`📚 [합본] ${session.displayTitle} 단행본 조립 중... (${records.length}화)`, 'Merge');
-            const built = await builder.build({ series: cleanTitle(session), title: stripSiteBrand(session.displayTitle || '') || cleanTitle(session), writer: stripSiteBrand((session.template && session.template.seriesMetadata && session.template.seriesMetadata.author) || ''), author: stripSiteBrand((session.template && session.template.seriesMetadata && session.template.seriesMetadata.author) || '') || undefined });
+            const author = cleanAuthor(session.template?.seriesMetadata?.author, session.seriesTitle);
+            const built = await builder.build({ series: cleanTitle(session), title: stripSiteBrand(session.displayTitle || '') || cleanTitle(session), writer: author, author });
             const blob = built && typeof built.generateAsync === 'function' ? await built.generateAsync({ type: 'blob' }) : built;
             const fileName = `${baseName}${range ? ` (${range})` : ''}${partialMark}`;
             await saveFile(blob, fileName, saveType, isTxt ? 'txt' : 'epub', meta);

@@ -15,13 +15,15 @@ import { extractEpisodeData } from './extractor.js';
 import { ParserFactory } from './parsers/ParserFactory.js';
 import { SubscriptionManager } from './parsers/SubscriptionManager.js';
 import { EventBus, EVT } from './EventBus.js';
+import { installWorkerCloser } from './popup-close.js';
 import { blobToArrayBuffer, saveFile } from './utils.js';
 
 export async function main() {
-    console.log("🚀 TokiDownloader Loaded (v1.27.0)");
+    console.log("🚀 TokiDownloader Loaded (v1.27.1)");
 
     // -- 0. Bootstrap UI Instances --
     const _logbox = LogBox.getInstance();
+    installWorkerCloser();
 
     // ── Console Log Interceptor ──
     const _origConsole = {

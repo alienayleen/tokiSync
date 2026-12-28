@@ -81,6 +81,16 @@
             const list = window.GM_getValue('__E2E_SAVED_FILES', []);
             list.push(this.download);
             window.GM_setValue('__E2E_SAVED_FILES', list);
+            if (/\.epub$/i.test(this.download) && window.JSZip) {
+                const epub = this.download;
+                fetch(this.href).then(r => r.arrayBuffer()).then(b => window.JSZip.loadAsync(b))
+                    .then(z => Promise.all(['content.opf', 'toc.ncx'].map(n => z.file(`OEBPS/${n}`).async('string'))))
+                    .then(([opf, ncx]) => window.GM_setValue(`__E2E_EPUB_${epub}`, { opf, ncx })).catch(() => {});
+            }
+            if (/\.cbz$/i.test(this.download) && window.JSZip) {
+                const cbz = this.download;
+                fetch(this.href).then(r => r.arrayBuffer()).then(b => window.JSZip.loadAsync(b)).then(z => window.GM_setValue(`__E2E_ZIP_${cbz}`, Object.keys(z.files))).catch(() => {});
+            }
             // TXT는 내용(목차 제목 "=== … ===" 포함)도 기록해 사이트 이름이 섞였는지 검사할 수 있게 함
             if (/\.txt$/i.test(this.download)) {
                 const name = this.download;

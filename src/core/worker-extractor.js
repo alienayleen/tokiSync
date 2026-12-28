@@ -6,6 +6,8 @@
 import { sleep, waitForContent, scrollToLoad, fetchBlobWithXHR, blobToArrayBuffer, deepQuerySelector, extractDeepNovelText } from './utils.js';
 import { WORKER_STAGE, getQueue } from './queue.js';
 import { registerIpcListener, sendToParent } from './ipc-broker.js';
+import { closeWorkerWindow } from './popup-close.js';
+import { detectImageExt } from './image-type.js';
 import { GenericParser } from './parsers/GenericParser.js';
 import { fetchNovelTextViaApi } from './novel-decryptor.js';
 import { startSilentAudio, stopSilentAudio } from './anti_sleep.js';
@@ -186,7 +188,7 @@ export function initWorkerExtractor() {
             console.warn('[TokiSync:Worker] ⏹️ 긴급 정지 명령 수신 (EMERGENCY_STOP)');
             cleanupIpc();
             stopSilentAudio();
-            window.close();
+            closeWorkerWindow();
             return;
         }
 
@@ -273,7 +275,7 @@ export function initWorkerExtractor() {
                 cleanupIpc();
                 stopSilentAudio();
                 console.log(`[TokiSync:Worker] 🏁 자체 파기(window.close)를 집행합니다.`);
-                window.close();
+                closeWorkerWindow();
             };
 
             try {
@@ -316,7 +318,7 @@ export function initWorkerExtractor() {
                             console.warn('[TokiSync:Worker] ⏹️ 소설 가상 스크롤 중 대기열 중단 감지 -> 즉시 정지');
                             cleanupIpc();
                             stopSilentAudio();
-                            window.close();
+                            closeWorkerWindow();
                             return;
                         }
 
@@ -454,7 +456,7 @@ export function initWorkerExtractor() {
                                 console.warn('[TokiSync:Worker] ⏹️ 이미지 다운로드 중 대기열 중단 감지 -> 즉시 정지');
                                 cleanupIpc();
                                 stopSilentAudio();
-                                window.close();
+                                closeWorkerWindow();
                                 return [];
                             }
 
@@ -545,7 +547,7 @@ export function initWorkerExtractor() {
                         return {
                             url: img.url,
                             data: img.data, // ArrayBuffer 유지 (Transferable)
-                            ext: img.type?.includes('png') ? '.png' : (img.type?.includes('webp') ? '.webp' : '.jpg'),
+                            ext: detectImageExt(img.data, img.type, img.url),
                             isMissing: !img.data
                         };
                     });

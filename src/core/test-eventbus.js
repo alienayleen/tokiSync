@@ -10,8 +10,10 @@ import JSZip from 'jszip';
 import { getOrphanItems, reclaimOrphanItems, runSchedulerOnce, updateQueueItem, rewriteUrlOrigin, TAB_ID as CURRENT_TAB_ID } from './queue.js';
 import { reportBlockSignal, reportPacingSuccess, getPacingState, getPacingWait, resetPacing, getEffectiveMaxWorkers, getEpisodeGapMs } from './pacing.js';
 import { createChain, continueChain, getChain } from './chain.js';
+import { cleanAuthor } from './author.js';
+import { detectImageExt } from './image-type.js';
 import { findNextEpisodeUrl } from './worker-extractor.js';
-import { stripSiteBrand, stripSiteBrandFromFilename, cleanEpisodeTitle } from './title-clean.js';
+import { stripSiteBrand, stripSiteBrandFromFilename, cleanEpisodeTitle, tocTitle, pickTocTitle } from './title-clean.js';
 import { createMergeSession, storeMergeEpisode, finalizeMergeSession, checkMergeSessions, getMergeSession, MERGE_STATUS } from './merge-session.js';
 import { _resetMergeStoreForTest } from './merge-store.js';
 
@@ -1926,6 +1928,25 @@ test('[v1.27.0] 일반 받기가 끝내 실패하면 대기열이 자동 정리�
     }
 });
 
+test('[v1.27.1] 이미지 확장자는 주소나 서버 표기보다 실제 파일 내용을 우선해야 합니다.', () => {
+    const buf = (s) => Uint8Array.from(s.padEnd(16, '\0'), c => c.charCodeAt(0)).buffer;
+    const cases = [
+        [buf('RIFF\x10\0\0\0WEBP'), 'image/jpeg', 'https://x/a.jpg', '.webp'],
+        [buf('GIF89a'), '', 'https://x/a.jpg', '.gif'],
+        [buf('\x89PNG\r\n'), 'image/webp', '', '.png'],
+        [buf('\xFF\xD8\xFF\xE0'), 'image/png', '', '.jpg'],
+        [buf('\0\0\0\x20ftypavif'), '', '', '.avif'],
+        [buf('????'), 'image/gif; charset=x', 'https://x/a.png', '.gif'],
+        [buf('????'), 'application/octet-stream', 'https://x/a.webp?v=1', '.webp'],
+        [buf('????'), 'image/svg+xml', '', '.svg'],
+        [null, '', 'https://x/view/123', '.jpg']
+    ];
+    cases.forEach(([b, type, url, want]) => {
+        const got = detectImageExt(b, type, url);
+        if (got !== want) throw new Error(`${type} ${url} → ${got} (기대 ${want})`);
+    });
+});
+
 test('[v1.27.0] 챕터 묶음 합본은 회차 파일을 분할 단위대로 ZIP에 담아 저장해야 합니다.', async () => {
     const m = installV127Mocks();
     try {
@@ -2071,6 +2092,65 @@ test('[v1.27.0] cleanEpisodeTitle()은 "웹툰 미리보기"·분류명·빈 제
     for (const [args, expected] of cases) {
         const got = cleanEpisodeTitle(...args);
         if (got !== expected) throw new Error(`${JSON.stringify(args)} → "${got}" (기대: "${expected}")`);
+    }
+});
+
+test('[v1.27.1] 목차 제목은 작품명 반복과 앞자리 0을 빼고 "○화"로 통일하되 부제목은 남겨야 합니다.', () => {
+    const cases = [
+        [['커튼콜 007화', '7', '커튼콜'], '7화'],
+        [['[북토끼] 커튼콜 8화 - 새로운 시작', '8', '커튼콜'], '8화 - 새로운 시작'],
+        [['세상에나쁜 금쪽이는 없다 143화', '143', '세상에 나쁜 금쪽이는 없다'], '143화'],
+        [['커튼콜 - 제12회', '12', '커튼콜'], '12화'],
+        [['커튼콜 100', '100', '커튼콜'], '100화'],
+        [['커튼콜 2부 3화', '53', '커튼콜'], '2부 3화'],
+        [['커튼콜 외전 1화', '90', '커튼콜'], '외전 1화'],
+        [['회귀자 3화', '3', '회귀'], '회귀자 3화'],
+        [['커튼콜 프롤로그', '0', '커튼콜'], '프롤로그'],
+        [['커튼콜 0화', '0', '커튼콜'], '0화'],
+        [['10.5화', '10', '커튼콜'], '10.5화'],
+        [['3회차의 삶', '3', '커튼콜'], '3회차의 삶'],
+        [['A+B (완전판) 4화', '4', 'A+B (완전판)'], '4화'],
+        [['웹툰 미리보기', '5', '커튼콜'], '5화']
+    ];
+    for (const [args, expected] of cases) {
+        const got = tocTitle(...args);
+        if (got !== expected) throw new Error(`${JSON.stringify(args)} → "${got}" (기대: "${expected}")`);
+    }
+});
+
+test('[v1.27.1] 소제목이 목록이나 회차 페이지 한쪽에만 있어도 목차에 가져와야 합니다.', () => {
+    const cases = [
+        [['커튼콜 7화', '커튼콜 7화 - 새로운 시작', '7', '커튼콜'], '7화 - 새로운 시작'],
+        [['커튼콜 7화 새로운 시작', '커튼콜 7화', '7', '커튼콜'], '7화 새로운 시작'],
+        [['커튼콜 새로운 시작', '커튼콜', '7', '커튼콜'], '새로운 시작'],
+        [['7화', '공지사항', '7', '커튼콜'], '7화'],
+        [['7화', '커튼콜 17화 - 다른 회차', '7', '커튼콜'], '7화'],
+        [['커튼콜', '', '7', '커튼콜'], '7화'],
+        [['7화', '웹툰 미리보기', '7', '커튼콜'], '7화']
+    ];
+    for (const [args, expected] of cases) {
+        const got = pickTocTitle(...args);
+        if (got !== expected) throw new Error(`${JSON.stringify(args)} → "${got}" (기대: "${expected}")`);
+    }
+});
+
+test('[v1.27.1] 작품 정보가 섞인 칸에서 작가명만 골라내고, 모르면 비워야 합니다.', () => {
+    const title = '세상에 나쁜 금쪽이는 없다';
+    const cases = [
+        [`${title} 작가 명초 장르 로맨스 판타지 발행구분 완결 ${title} 작품 소개가 준비 중입니다. 북마크 첫회보기 소설목록 (0)`, title, '명초'],
+        ['명초', title, '명초'],
+        ['작가명초장르로맨스', title, '명초'],
+        ['작가 : 홍길동\n장르 : 무협', title, '홍길동'],
+        ['천재 작가 회귀록 작가 김 작 장르 판타지', '천재 작가 회귀록', '김 작'],
+        ['Unknown Author', title, ''],
+        [title, title, ''],
+        ['북마크 첫회보기 소설목록 (0)', title, ''],
+        ['작품 소개가 준비 중입니다. '.repeat(5), title, ''],
+        [undefined, title, '']
+    ];
+    for (const [raw, series, expected] of cases) {
+        const got = cleanAuthor(raw, series);
+        if (got !== expected) throw new Error(`${raw} → "${got}" (기대: "${expected}")`);
     }
 });
 
